@@ -9,6 +9,7 @@ from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
 from app.db import init_db, get_connection
 from pydantic import BaseModel
+from fastapi.middleware.cors import CORSMiddleware
 
 
 # Node/Peer IDs
@@ -45,9 +46,23 @@ def log_event(direction: str, endpoint: str, payload: dict):
         )
 
 
+# FastAPI Initialization and Local Image Directory Mounting
 # TODO: Change title to whatever we decide to name the project
 app = FastAPI(title=f"Pub/Sub Art Node ({NODE_ID})")
 app.mount("/images", StaticFiles(directory=IMAGE_DIR), name="images")
+
+# Allow UI fetching across multiple VMs
+# By default, browsers apply the Same-Origin Policy, which blocks JavaScript loaded from one address
+# from sending fetch() requests to a different IP address or port.
+# Enabling CORS adds an HTTP response header (Access-Control-Allow-Origin) that allows the webpage to
+# directly send messages to the user
+app.add_middleware(
+    CORSMiddleware,
+    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|.*\.tail1d2ce2\.ts\.net|art-node-\d+)(:\d+)?$",
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 
 @app.get("/")

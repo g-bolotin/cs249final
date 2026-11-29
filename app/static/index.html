@@ -32,6 +32,15 @@
     <div>Node: <span id="node-id" class="badge">Loading...</span></div>
   </header>
 
+  <!-- Cluster Status & Node Switcher -->
+  <div class="card" style="margin-bottom: 20px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+    <div>
+      <strong>Cluster Nodes:</strong>
+      <span id="cluster-pills" style="margin-left: 8px;">Discovering...</span>
+    </div>
+    <div id="failover-banner" style="font-size: 0.85rem; color: #b45309; font-weight: 600;"></div>
+  </div>
+
   <div class="grid">
     <!-- Panel 1: Publish Artwork -->
     <div class="card">
@@ -79,18 +88,101 @@
   </div>
 
   <script>
+  // Track all known nodes (starts with the node that served this page)
+    let knownNodes = [window.location.origin];
+    let activeNode = window.location.origin;
+
+    // Fetch wrapper: tries activeNode first, automatically fails over to another node if it's down
+    async function apiFetch(path, options = {}) {
+      const tryOrder = [activeNode, ...knownNodes.filter(n => n !== activeNode)];
+
+      for (const baseUrl of tryOrder) {
+        try {
+          const res = await fetch(`${baseUrl}${path}`, {
+            ...options,
+            signal: AbortSignal.timeout(2500)
+          });
+          if (baseUrl !== activeNode) {
+            document.getElementById("failover-banner").textContent =
+              `Failover triggered: switched from ${activeNode} -> ${baseUrl}`;
+            activeNode = baseUrl;
+            refreshClusterStatus();
+          }
+          return res;
+        } catch (err) {
+          console.warn(`Node unreachable: ${baseUrl}`, err);
+        }
+      }
+      document.getElementById("failover-banner").textContent = "All known nodes are unreachable!";
+      throw new Error("All nodes offline");
+    }
+
+    // Ping /health on every known node and render clickable green/red pills
+    async function refreshClusterStatus() {
+      // Check all nodes in parallel so order never scrambles or duplicates
+      const results = await Promise.all(knownNodes.map(async (url) => {
+        let online = false;
+        let label = url.replace(/^https?:\/\//, "");
+        try {
+          const res = await fetch(`${url}/health`, { signal: AbortSignal.timeout(1500) });
+          if (res.ok) {
+            const data = await res.json();
+            online = true;
+            label = data.node_id;
+          }
+        } catch (_) {}
+        return { url, online, label };
+      }));
+
+      // Render cleanly in one synchronous pass
+      const pillsDiv = document.getElementById("cluster-pills");
+      pillsDiv.innerHTML = "";
+
+      results.forEach(({ url, online, label }) => {
+        if (online && url === activeNode) {
+          document.getElementById("node-id").textContent = `${label} (${url.replace(/^https?:\/\//, "")})`;
+        }
+        const btn = document.createElement("button");
+        btn.textContent = `${online ? "●" : "○"} ${label}`;
+        btn.style.cssText = `
+          width: auto; padding: 4px 10px; margin: 2px 4px; font-size: 0.8rem;
+          background: ${online ? (url === activeNode ? "#059669" : "#10b981") : "#dc2626"};
+          border: ${url === activeNode ? "2px solid #1e293b" : "none"};
+        `;
+        btn.onclick = () => {
+          activeNode = url;
+          document.getElementById("failover-banner").textContent = `Switched active node to ${label}`;
+          refreshClusterStatus();
+          loadArtworks();
+          loadNotifications();
+        };
+        pillsDiv.appendChild(btn);
+      });
+    }
+
     // 1. Load node identity from /health
     async function loadHealth() {
-      const res = await fetch("/health");
+      const res = await apiFetch("/health");
       const data = await res.json();
       document.getElementById("node-id").textContent = data.node_id;
+
+      // Local Docker Compose: map to localhost ports; Proxmox: use real SEED_PEERS
+      if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
+        knownNodes = ["http://localhost:8001", "http://localhost:8002", "http://localhost:8003"];
+      } else {
+        (data.peers || []).forEach(p => {
+          const clean = p.startsWith("http") ? p.replace(/\/$/, "") : `http://${p}`;
+          if (!knownNodes.includes(clean)) knownNodes.push(clean);
+        });
+      }
+      refreshClusterStatus();
     }
 
     // 2. Load artworks (optionally filtered by tag) from /artworks
     async function loadArtworks() {
       const tag = document.getElementById("search-tag").value.trim();
       const url = tag ? `/artworks?tag=${encodeURIComponent(tag)}` : "/artworks";
-      const res = await fetch(url);
+      const res = await apiFetch(url);
       const data = await res.json();
 
       const feed = document.getElementById("art-feed");
@@ -132,7 +224,7 @@
       formData.append("tags", document.getElementById("pub-tags").value);
       formData.append("image", document.getElementById("pub-image").files[0]);
 
-      const res = await fetch("/publish", { method: "POST", body: formData });
+      const res = await apiFetch("/publish", { method: "POST", body: formData });
       const data = await res.json();
       document.getElementById("pub-status").textContent =
         `Published! ID: ${data.artwork_id} (Notified: ${data.notified_count})`;
@@ -149,7 +241,7 @@
         target_value: document.getElementById("sub-target").value.trim(),
         action: action
       };
-      const res = await fetch("/subscribe", {
+      const res = await apiFetch("/subscribe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
         body: JSON.stringify(payload)
@@ -163,7 +255,7 @@
     async function loadNotifications() {
       const subId = document.getElementById("sub-user").value.trim();
       if (!subId) return;
-      const res = await fetch(`/notifications/${encodeURIComponent(subId)}`);
+      const res = await apiFetch(`/notifications/${encodeURIComponent(subId)}`);
       const data = await res.json();
 
       const list = document.getElementById("notif-list");
