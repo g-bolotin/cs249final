@@ -5,8 +5,11 @@ import json
 import sqlite3
 import logging
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
-from app.db import init_db, get_db_path
+from fastapi.staticfiles import StaticFiles
+from fastapi.responses import FileResponse
+from app.db import init_db, get_connection
 from pydantic import BaseModel
+
 
 # Node/Peer IDs
 NODE_ID = os.getenv("NODE_ID", "node-local")
@@ -17,6 +20,9 @@ IMAGE_DIR = os.getenv("IMAGE_DIR", "/data/images")
 
 os.makedirs(IMAGE_DIR, exist_ok=True)
 init_db()
+
+# For serving UI
+STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
 
 # Logging
 logging.basicConfig(level=logging.INFO, format="%(message)s")
@@ -32,7 +38,7 @@ def log_event(direction: str, endpoint: str, payload: dict):
         "payload": payload
     }
     logger.info(json.dumps(entry))
-    with sqlite3.connect(get_db_path()) as conn:
+    with get_connection() as conn:
         conn.execute(
             "INSERT OR REPLACE INTO message_log VALUES (?, ?, ?, ?, ?)",
             (str(uuid.uuid4()), direction, endpoint, ts, json.dumps(payload))
@@ -41,6 +47,12 @@ def log_event(direction: str, endpoint: str, payload: dict):
 
 # TODO: Change title to whatever we decide to name the project
 app = FastAPI(title=f"Pub/Sub Art Node ({NODE_ID})")
+app.mount("/images", StaticFiles(directory=IMAGE_DIR), name="images")
+
+
+@app.get("/")
+async def serve_ui():
+    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
 # Helper Functions
 def queue_local_notifs(artwork_id: str, artist: str, title: str) -> list[str]:
@@ -51,7 +63,7 @@ def queue_local_notifs(artwork_id: str, artist: str, title: str) -> list[str]:
     ts = time.time()
     notified_users = []
 
-    with sqlite3.connect(get_db_path()) as conn:
+    with get_connection() as conn:
         # Look up artist or work in subscriptions
         # DISTINCT so that if a user follows an artist and their specific work, they'll only get 1 update
         rows = conn.execute(
@@ -84,6 +96,11 @@ def queue_local_notifs(artwork_id: str, artist: str, title: str) -> list[str]:
     return notified_users
 
 # GET Endpoints
+# Serving UI
+@app.get("/")
+async def serve_ui():
+    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
+
 # For node health checking
 @app.get("/health")
 async def health():
@@ -93,7 +110,7 @@ async def health():
 # Get subscriber's notif inbox
 @app.get("/notifications/{subscriber_id}")
 async def get_notifs(subscriber_id: str):
-    with sqlite3.connect(get_db_path()) as conn:
+    with get_connection() as conn:
         rows = conn.execute(
             """
             SELECT id, artwork_id, artist, title, status, created_at
@@ -117,6 +134,56 @@ async def get_notifs(subscriber_id: str):
     ]
     return {"node_id": NODE_ID, "subscriber_id": subscriber_id, "notifications": results}
 
+# Get artworks, also allows querying by tag
+@app.get("/artworks")
+async def list_artworks(tag: str | None = None):
+    with get_connection() as conn:
+        if tag:
+            rows = conn.execute(
+                """
+                SELECT DISTINCT a.id, a.artist, a.title, a.file_path, a.created_at
+                FROM artworks a
+                JOIN tags t ON a.id = t.artwork_id
+                WHERE t.tag_value LIKE ? OR (t.tag_type || ':' || t.tag_value) LIKE ?
+                ORDER BY a.created_at DESC
+                """,
+                (f"%{tag}%", f"%{tag}%")
+            ).fetchall()
+        else:
+            rows = conn.execute(
+                """
+                SELECT id, artist, title, file_path, created_at
+                FROM artworks
+                ORDER BY created_at DESC
+                """
+            ).fetchall()
+
+        artworks = []
+        for art_id, artist, title, file_path, created_at in rows:
+            tag_rows = conn.execute(
+                "SELECT tag_type, tag_value FROM tags WHERE artwork_id = ?",
+                (art_id,)
+            ).fetchall()
+
+            # Build a browser-accessible URL only if the image file exists locally.
+            # If an artwork arrived via gossip without the raw image file,
+            # image_url returns None so the UI shows a placeholder instead of a broken image icon.
+            image_url = None
+            if file_path and file_path != "gossiped_metadata_only" and os.path.exists(file_path):
+                image_url = f"/images/{os.path.basename(file_path)}"
+
+            artworks.append({
+                "artwork_id": art_id,
+                "artist": artist,
+                "title": title,
+                "image_url": image_url,
+                "tags": [f"{t_type}:{t_val}" for t_type, t_val in tag_rows],
+                "created_at": created_at
+            })
+
+    return {"node_id": NODE_ID, "artworks": artworks}
+
+
 # POST Endpoints
 # Publish artwork
 @app.post("/publish")
@@ -135,7 +202,7 @@ async def publish(
 
     # Attach tags
     tag_list = [t.strip() for t in tags.split(",") if t.strip()]
-    with sqlite3.connect(get_db_path()) as conn:
+    with get_connection() as conn:
         conn.execute("INSERT INTO artworks VALUES (?, ?, ?, ?, ?)", (art_id, artist, title, file_path, ts))
         for t in tag_list:
             parts = t.split(":", 1)
@@ -166,7 +233,7 @@ async def subscribe(req: SubscriptionRequest):
         raise HTTPException(status_code=400, detail="action must be 'follow' or 'unfollow'")
 
     ts = time.time()
-    with sqlite3.connect(get_db_path()) as conn:
+    with get_connection() as conn:
         # Add Follow into subscriptions db
         if req.action == "follow":
             conn.execute(
@@ -208,12 +275,12 @@ async def gossip(payload: dict):
 
         if art_id and artist and title:
             # Check if we already have this artwork stored locally (prevent dupes)
-            with sqlite3.connect(get_db_path()) as conn:
+            with get_connection() as conn:
                 exists = conn.execute("SELECT 1 FROM artworks WHERE id = ?", (art_id,)).fetchone()
 
             if not exists:
                 # If received via gossip from another node, log it locally so followers get notified
-                with sqlite3.connect(get_db_path()) as conn:
+                with get_connection() as conn:
                     conn.execute(
                         "INSERT OR IGNORE INTO artworks VALUES (?, ?, ?, ?, ?)",
                         (art_id, artist, title, "gossiped_metadata_only", payload.get("timestamp", time.time()))

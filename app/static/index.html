@@ -1,0 +1,191 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>Pub/Sub Art Platform</title>
+  <style>
+    body { font-family: system-ui, sans-serif; max-width: 1000px; margin: 0 auto; padding: 20px; background: #f6f7f9; color: #222; }
+    header { display: flex; justify-content: space-between; align-items: center; background: #1e293b; color: #fff; padding: 14px 20px; border-radius: 8px; margin-bottom: 20px; }
+    .badge { background: #10b981; padding: 4px 10px; border-radius: 12px; font-size: 0.85rem; font-weight: bold; }
+    .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px; }
+    .card { background: #fff; padding: 16px; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
+    h2 { margin-top: 0; font-size: 1.1rem; border-bottom: 1px solid #eee; padding-bottom: 8px; }
+    input, select, button { width: 100%; padding: 8px; margin: 6px 0; box-sizing: border-box; border: 1px solid #ccc; border-radius: 4px; }
+    button { background: #2563eb; color: #fff; border: none; cursor: pointer; font-weight: 600; }
+    button:hover { background: #1d4ed8; }
+    .btn-secondary { background: #64748b; }
+    .feed { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; margin-top: 12px; }
+    .art-item { border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px; background: #fafafa; }
+    .art-item img { width: 100%; height: 180px; object-fit: cover; border-radius: 4px; background: #e2e8f0; }
+    .placeholder { height: 180px; display: flex; align-items: center; justify-content: center; background: #e2e8f0; color: #475569; border-radius: 4px; font-size: 0.85rem; text-align: center; padding: 8px; }
+    .tag { display: inline-block; background: #e0e7ff; color: #3730a3; padding: 2px 6px; border-radius: 4px; font-size: 0.75rem; margin: 2px; }
+    .notif-item { padding: 8px; border-bottom: 1px solid #eee; font-size: 0.9rem; }
+    .status-msg { font-size: 0.85rem; color: #0f766e; margin-top: 6px; }
+  </style>
+</head>
+<body>
+
+  <!-- Header: Displays which VM/node is currently serving this page -->
+  <header>
+    <div><strong>Pub/Sub Art Archive</strong></div>
+    <div>Node: <span id="node-id" class="badge">Loading...</span></div>
+  </header>
+
+  <div class="grid">
+    <!-- Panel 1: Publish Artwork -->
+    <div class="card">
+      <h2>Publish Artwork</h2>
+      <form id="publish-form">
+        <input type="text" id="pub-artist" placeholder="Artist name (e.g. tatsuki)" required />
+        <input type="text" id="pub-title" placeholder="Artwork title" required />
+        <input type="text" id="pub-tags" placeholder="Tags (e.g. franchise:csm,user:sketch)" required />
+        <input type="file" id="pub-image" accept="image/*" required />
+        <button type="submit">Upload & Publish</button>
+      </form>
+      <div id="pub-status" class="status-msg"></div>
+    </div>
+
+    <!-- Panel 2: Subscribe / Unfollow + Notification Inbox -->
+    <div class="card">
+      <h2>Subscriptions & Inbox</h2>
+      <input type="text" id="sub-user" placeholder="Your Subscriber ID (e.g. alice)" value="alice" />
+      <select id="sub-type">
+        <option value="artist">Follow Artist</option>
+        <option value="work">Follow Work (Artwork ID)</option>
+      </select>
+      <input type="text" id="sub-target" placeholder="Artist name or Artwork ID" />
+      <div style="display:flex; gap:8px;">
+        <button type="button" onclick="sendSubscription('follow')">Follow</button>
+        <button type="button" class="btn-secondary" onclick="sendSubscription('unfollow')">Unfollow</button>
+      </div>
+      <div id="sub-status" class="status-msg"></div>
+
+      <h2 style="margin-top:16px;">Notification Inbox</h2>
+      <button type="button" class="btn-secondary" onclick="loadNotifications()">Refresh Inbox</button>
+      <div id="notif-list"></div>
+    </div>
+  </div>
+
+  <!-- Panel 3: Art Feed & Tag Search -->
+  <div class="card">
+    <h2>Art Feed & Tag Search</h2>
+    <div style="display:flex; gap:8px;">
+      <input type="text" id="search-tag" placeholder="Filter by tag (e.g. csm or franchise:csm)" />
+      <button type="button" style="width:140px;" onclick="loadArtworks()">Search</button>
+      <button type="button" style="width:100px;" class="btn-secondary" onclick="clearSearch()">Reset</button>
+    </div>
+    <div id="art-feed" class="feed"></div>
+  </div>
+
+  <script>
+    // 1. Load node identity from /health
+    async function loadHealth() {
+      const res = await fetch("/health");
+      const data = await res.json();
+      document.getElementById("node-id").textContent = data.node_id;
+    }
+
+    // 2. Load artworks (optionally filtered by tag) from /artworks
+    async function loadArtworks() {
+      const tag = document.getElementById("search-tag").value.trim();
+      const url = tag ? `/artworks?tag=${encodeURIComponent(tag)}` : "/artworks";
+      const res = await fetch(url);
+      const data = await res.json();
+
+      const feed = document.getElementById("art-feed");
+      feed.innerHTML = "";
+      if (data.artworks.length === 0) {
+        feed.innerHTML = "<p>No artworks found.</p>";
+        return;
+      }
+
+      data.artworks.forEach(art => {
+        const mediaHtml = art.image_url
+          ? `<img src="${art.image_url}" alt="${art.title}" />`
+          : `<div class="placeholder">Metadata synced via gossip<br/>(image hosted on origin VM)</div>`;
+        const tagsHtml = art.tags.map(t => `<span class="tag">${t}</span>`).join("");
+
+        feed.innerHTML += `
+          <div class="art-item">
+            ${mediaHtml}
+            <div style="margin-top:8px;"><strong>${art.title}</strong></div>
+            <div style="font-size:0.85rem; color:#555;">by ${art.artist}</div>
+            <div style="font-size:0.7rem; color:#888; word-break:break-all;">ID: ${art.artwork_id}</div>
+            <div style="margin-top:6px;">${tagsHtml}</div>
+          </div>
+        `;
+      });
+    }
+
+    function clearSearch() {
+      document.getElementById("search-tag").value = "";
+      loadArtworks();
+    }
+
+    // 3. Submit new artwork to /publish
+    document.getElementById("publish-form").addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const formData = new FormData();
+      formData.append("artist", document.getElementById("pub-artist").value);
+      formData.append("title", document.getElementById("pub-title").value);
+      formData.append("tags", document.getElementById("pub-tags").value);
+      formData.append("image", document.getElementById("pub-image").files[0]);
+
+      const res = await fetch("/publish", { method: "POST", body: formData });
+      const data = await res.json();
+      document.getElementById("pub-status").textContent =
+        `Published! ID: ${data.artwork_id} (Notified: ${data.notified_count})`;
+      e.target.reset();
+      loadArtworks();
+      loadNotifications();
+    });
+
+    // 4. Follow or unfollow via /subscribe
+    async function sendSubscription(action) {
+      const payload = {
+        subscriber_id: document.getElementById("sub-user").value.trim(),
+        target_type: document.getElementById("sub-type").value,
+        target_value: document.getElementById("sub-target").value.trim(),
+        action: action
+      };
+      const res = await fetch("/subscribe", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify(payload)
+      });
+      const data = await res.json();
+      document.getElementById("sub-status").textContent =
+        res.ok ? `${data.status}: ${payload.target_type} = ${payload.target_value}` : `Error: ${data.detail}`;
+    }
+
+    // 5. Fetch subscriber notifications from /notifications/{id}
+    async function loadNotifications() {
+      const subId = document.getElementById("sub-user").value.trim();
+      if (!subId) return;
+      const res = await fetch(`/notifications/${encodeURIComponent(subId)}`);
+      const data = await res.json();
+
+      const list = document.getElementById("notif-list");
+      list.innerHTML = "";
+      if (data.notifications.length === 0) {
+        list.innerHTML = "<p style='font-size:0.85rem; color:#666;'>No notifications yet.</p>";
+        return;
+      }
+      data.notifications.forEach(n => {
+        list.innerHTML += `
+          <div class="notif-item">
+            <strong>${n.artist}</strong> published <em>${n.title}</em>
+            <span style="float:right; color:#64748b; font-size:0.75rem;">[${n.status}]</span>
+          </div>
+        `;
+      });
+    }
+
+    // Initialize page on load
+    loadHealth();
+    loadArtworks();
+    loadNotifications();
+  </script>
+</body>
+</html>

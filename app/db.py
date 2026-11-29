@@ -5,11 +5,21 @@ import os
 def get_db_path():
     return os.getenv("DB_PATH", "/data/node.db")
 
+def get_connection():
+    """
+    Opens a SQLite connection with a 15-second timeout and WAL mode enabled
+    so background threads (gossip/agents) and FastAPI requests don't collide.
+    """
+    conn = sqlite3.connect(get_db_path(), timeout=15.0)
+    conn.execute("PRAGMA journal_mode=WAL;")
+    conn.execute("PRAGMA foreign_keys=ON;")
+    return conn
+
 def init_db():
     """Initialize database with tables for artworks, tags, and message log."""
     db_path = get_db_path()
     os.makedirs(os.path.dirname(db_path), exist_ok=True)
-    with sqlite3.connect(db_path) as conn:
+    with get_connection() as conn:
         # Artwork information and media path
         conn.execute("""
             CREATE TABLE IF NOT EXISTS artworks (
