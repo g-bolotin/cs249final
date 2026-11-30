@@ -1,6 +1,7 @@
 import uuid
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Type
+import httpx
 
 
 # Whitelisted registry of allowed agent classes (prevents arbitrary code execution)
@@ -87,3 +88,37 @@ class MobileAgent(ABC):
             visited=payload.get("visited", []),
             status=payload.get("status", "running"),
         )
+
+
+async def run_and_migrate_agent(agent: MobileAgent, current_node_id: str) -> Dict[str, Any]:
+    """
+    Executes the agent locally on this VM, then migrates it to the next
+    reachable node in its itinerary. Skips unreachable VMs.
+    """
+    # Execute local logic on this VM
+    agent.execute_local(current_node_id)
+    agent.visited.append(current_node_id)
+
+    # Try migrating to the next hop in the itinerary
+    async with httpx.AsyncClient(timeout=3.0) as client:
+        while agent.itinerary:
+            next_url = agent.next_hop()
+            try:
+                res = await client.post(f"{next_url}/agent", json=agent.to_dict())
+
+                # Migration succeeded, return the final result propagated back
+                if res.status_code == 200:
+                    return res.json()
+                else:
+                    agent.state.setdefault("skipped_nodes", []).append(
+                        {"url": next_url, "reason": f"HTTP {res.status_code}"}
+                    )
+            # If a VM is down, record it and continue to the next hop
+            except (httpx.RequestError, httpx.TimeoutException) as e:
+                agent.state.setdefault("skipped_nodes", []).append(
+                    {"url": next_url, "reason": str(e)}
+                )
+
+    # End of itinerary, mark complete and return final state to agent origin
+    agent.status = "completed"
+    return agent.to_dict()
