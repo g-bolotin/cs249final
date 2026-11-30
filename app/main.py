@@ -10,7 +10,7 @@ from fastapi.responses import FileResponse
 from app.db import init_db, get_connection
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
-from app.agents import MobileAgent, QueryAgent, run_and_migrate_agent
+from app.agents import MobileAgent, QueryAgent, NotificationDispatchAgent, run_and_migrate_agent, save_checkpoint_local
 
 # Node/Peer IDs
 NODE_ID = os.getenv("NODE_ID", "node-local")
@@ -361,6 +361,7 @@ async def gossip(payload: dict):
 
     return {"status": "gossip_processed", "node_id": NODE_ID}
 
+# Mobile Agent POSTs
 # Entry point for mobile agent
 # TODO: Build non-abstract agent class to actually execute tasks (right now will just run the placeholder abstract func)
 @app.post("/agent")
@@ -388,4 +389,103 @@ async def receive_agent(payload: dict):
         "visited": result["visited"]
     })
     return result
+
+# Notification agent checkpointing (recovery for mid-batch send failures)
+@app.post("/agent/checkpoint")
+async def receive_checkpoint(payload: dict):
+    """Receives a replicated agent checkpoint from a peer VM."""
+    saved = save_checkpoint_local(
+        agent_id=payload["agent_id"],
+        agent_class=payload["agent_class"],
+        origin_node=payload["origin_node"],
+        owner_node=payload["owner_node"],
+        state=payload["state"],
+        itinerary=payload.get("itinerary", []),
+        status=payload["status"],
+        updated_at=payload.get("updated_at"),
+    )
+    return {"status": "checkpoint_saved", "agent_id": saved["agent_id"], "node_id": NODE_ID}
+
+
+# For sending notifications
+@app.post("/agent/dispatch")
+async def launch_dispatch_agent(delay_per_item: float = 0.0):
+    """
+    Creates NotificationDispatchAgent to send all local queued notifications,
+    replicating checkpoints to SEED_PEERS after each send.
+    """
+    peer_urls = [p if p.startswith("http") else f"http://{p}" for p in SEED_PEERS]
+    agent = NotificationDispatchAgent(
+        origin_node=NODE_ID,
+        itinerary=[],
+        state={"peer_urls": peer_urls, "delay_per_item": delay_per_item},
+    )
+
+    log_event("SEND", "/agent/dispatch", {
+        "agent_id": agent.agent_id,
+        "delay_per_item": delay_per_item,
+    })
+
+    result = await run_and_migrate_agent(agent, NODE_ID)
+    return {
+        "agent_id": result["agent_id"],
+        "node_id": NODE_ID,
+        "status": result["status"],
+        "dispatched_count": len(result["state"].get("dispatched_ids", [])),
+        "dispatched_ids": result["state"].get("dispatched_ids", []),
+    }
+
+
+# Failure recovery for mid-batch notif send failures
+@app.post("/agent/recover")
+async def recover_stale_agents(stale_seconds: float = 5.0):
+    """
+    Scans local replicated checkpoints for any running agent whose host stopped
+    updating, and relaunches it from its last checkpoint.
+    """
+    cutoff = time.time() - stale_seconds
+    recovered = []
+
+    # Retrieve checkpoint and check for staleness
+    with get_connection() as conn:
+        stale_rows = conn.execute(
+            """
+            SELECT agent_id, agent_class, origin_node, owner_node, state, itinerary, updated_at
+            FROM agent_checkpoints
+            WHERE status = 'running' AND updated_at < ?
+            """,
+            (cutoff,),
+        ).fetchall()
+
+    for agent_id, agent_class, origin_node, prev_owner, state_json, itin_json, _ in stale_rows:
+        state = json.loads(state_json)
+        # DELAY FOR DEMO ONLY: Clear so the remaining batch finishes immediately
+        state["delay_per_item"] = 0.0
+        state["recovered_from"] = prev_owner
+
+        agent = MobileAgent.from_dict({
+            "agent_id": agent_id,
+            "agent_class": agent_class,
+            "origin_node": origin_node,
+            "itinerary": json.loads(itin_json),
+            "state": state,
+            "status": "running",
+        })
+
+        log_event("INTERNAL", "/agent/recover", {
+            "agent_id": agent_id,
+            "previous_owner": prev_owner,
+            "already_dispatched": len(state.get("dispatched_ids", [])),
+        })
+
+        result = await run_and_migrate_agent(agent, NODE_ID)
+        recovered.append({
+            "agent_id": result["agent_id"],
+            "previous_owner": prev_owner,
+            "recovered_by": NODE_ID,
+            "total_dispatched": len(result["state"].get("dispatched_ids", [])),
+            "status": result["status"],
+        })
+
+    return {"node_id": NODE_ID, "recovered_agents": recovered}
 

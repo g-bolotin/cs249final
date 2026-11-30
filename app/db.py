@@ -75,3 +75,17 @@ def init_db():
                 created_at REAL NOT NULL
             )
         """)
+
+        # Checkpoints for fault-tolerant mobile agents (replicated across peers)
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS agent_checkpoints (
+                agent_id TEXT PRIMARY KEY,
+                agent_class TEXT NOT NULL,
+                origin_node TEXT NOT NULL,
+                owner_node TEXT NOT NULL,
+                state TEXT NOT NULL,
+                itinerary TEXT NOT NULL,
+                status TEXT NOT NULL,
+                updated_at REAL NOT NULL
+            )
+        """)
