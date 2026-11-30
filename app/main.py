@@ -10,6 +10,7 @@ from fastapi.responses import FileResponse
 from app.db import init_db, get_connection
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
+from app.agents import MobileAgent, run_and_migrate_agent
 
 
 # Node/Peer IDs
@@ -305,8 +306,30 @@ async def gossip(payload: dict):
     return {"status": "gossip_processed", "node_id": NODE_ID}
 
 # Entry point for mobile agent
-# TODO: expand stub
+# TODO: Build non-abstract agent class to actually execute tasks (right now will just run the placeholder abstract func)
 @app.post("/agent")
-async def agent(payload: dict):
-    log_event("RECV", "/agent", payload)
-    return {"status": "stub_agent", "node_id": NODE_ID}
+async def receive_agent(payload: dict):
+    """
+    Receives a serialized MobileAgent, validates it against AGENT_REGISTRY,
+    executes its local task on this VM, and forwards it to the next hop.
+    """
+    log_event("RECV", "/agent", {
+        "agent_id": payload.get("agent_id"),
+        "agent_class": payload.get("agent_class"),
+        "remaining_hops": len(payload.get("itinerary", []))
+    })
+
+    try:
+        agent = MobileAgent.from_dict(payload)
+    except (ValueError, KeyError) as e:
+        raise HTTPException(status_code=400, detail=str(e))
+
+    result = await run_and_migrate_agent(agent, NODE_ID)
+
+    log_event("SEND", "/agent", {
+        "agent_id": result["agent_id"],
+        "status": result["status"],
+        "visited": result["visited"]
+    })
+    return result
+
