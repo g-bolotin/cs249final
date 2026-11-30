@@ -80,7 +80,7 @@
   <div class="card">
     <h2>Art Feed & Tag Search</h2>
     <div style="display:flex; gap:8px;">
-      <input type="text" id="search-tag" placeholder="Filter by tag (e.g. csm or franchise:csm)" />
+      <input type="text" id="search-tag" placeholder="Search by title, artist, or tag..." />
       <button type="button" style="width:140px;" onclick="loadArtworks()">Search</button>
       <button type="button" style="width:100px;" class="btn-secondary" onclick="clearSearch()">Reset</button>
     </div>
@@ -180,8 +180,8 @@
 
     // 2. Load artworks (optionally filtered by tag) from /artworks
     async function loadArtworks() {
-      const tag = document.getElementById("search-tag").value.trim();
-      const url = tag ? `/artworks?tag=${encodeURIComponent(tag)}` : "/artworks";
+      const q = document.getElementById("search-tag").value.trim();
+      const url = q ? `/artworks?q=${encodeURIComponent(q)}` : "/artworks";
       const res = await apiFetch(url);
       const data = await res.json();
 

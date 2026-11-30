@@ -146,18 +146,23 @@ async def get_notifs(subscriber_id: str):
 
 # Get artworks, also allows querying by tag
 @app.get("/artworks")
-async def list_artworks(tag: str | None = None):
+async def list_artworks(q: str | None = None):
+    query = (q or "").strip()
     with get_connection() as conn:
-        if tag:
+        if query:
+            like = f"%{query}%"
             rows = conn.execute(
                 """
                 SELECT DISTINCT a.id, a.artist, a.title, a.file_path, a.created_at
                 FROM artworks a
-                JOIN tags t ON a.id = t.artwork_id
-                WHERE t.tag_value LIKE ? OR (t.tag_type || ':' || t.tag_value) LIKE ?
+                LEFT JOIN tags t ON a.id = t.artwork_id
+                WHERE a.title LIKE ?
+                   OR a.artist LIKE ?
+                   OR t.tag_value LIKE ?
+                   OR (t.tag_type || ':' || t.tag_value) LIKE ?
                 ORDER BY a.created_at DESC
                 """,
-                (f"%{tag}%", f"%{tag}%")
+                (like, like, like, like)
             ).fetchall()
         else:
             rows = conn.execute(
@@ -187,7 +192,9 @@ async def list_artworks(tag: str | None = None):
                 "artist": artist,
                 "title": title,
                 "image_url": image_url,
-                "tags": [f"{t_type}:{t_val}" for t_type, t_val in tag_rows],
+                # Omit the default "user:" prefix unless actually a user
+                # Keep namespaces like "franchise:csm"
+                "tags": [t_val if t_type == "user" else f"{t_type}:{t_val}" for t_type, t_val in tag_rows],
                 "created_at": created_at
             })
 
@@ -196,7 +203,12 @@ async def list_artworks(tag: str | None = None):
 
 # Mobile agent query result retrieval
 @app.get("/agent/query")
-async def launch_query_agent(tag: str | None = None, artist: str | None = None):
+async def launch_query_agent(
+    q: str | None = None,
+    tag: str | None = None,
+    artist: str | None = None,
+    title: str | None = None,
+):
     """
     Creates QueryAgent on this node and sends it across all known SEED_PEERS
     to gather cluster-wide search result.
@@ -211,7 +223,7 @@ async def launch_query_agent(tag: str | None = None, artist: str | None = None):
     agent = QueryAgent(
         origin_node=NODE_ID,
         itinerary=itinerary,
-        state={"tag": tag, "artist": artist},
+        state={"q": q, "tag": tag, "artist": artist, "title": title},
     )
 
     # Log agent creation and node path it will take
