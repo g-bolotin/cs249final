@@ -10,8 +10,7 @@ from fastapi.responses import FileResponse
 from app.db import init_db, get_connection
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
-from app.agents import MobileAgent, run_and_migrate_agent
-
+from app.agents import MobileAgent, QueryAgent, run_and_migrate_agent
 
 # Node/Peer IDs
 NODE_ID = os.getenv("NODE_ID", "node-local")
@@ -64,11 +63,6 @@ app.add_middleware(
     allow_methods=["*"],
     allow_headers=["*"],
 )
-
-
-@app.get("/")
-async def serve_ui():
-    return FileResponse(os.path.join(STATIC_DIR, "index.html"))
 
 # Helper Functions
 def queue_local_notifs(artwork_id: str, artist: str, title: str) -> list[str]:
@@ -198,6 +192,56 @@ async def list_artworks(tag: str | None = None):
             })
 
     return {"node_id": NODE_ID, "artworks": artworks}
+
+
+# Mobile agent query result retrieval
+@app.get("/agent/query")
+async def launch_query_agent(tag: str | None = None, artist: str | None = None):
+    """
+    Creates QueryAgent on this node and sends it across all known SEED_PEERS
+    to gather cluster-wide search result.
+    """
+    # Nodes to visit for information retrieval
+    # Nodes popped as visited
+    itinerary = [
+        p if p.startswith("http") else f"http://{p}"
+        for p in SEED_PEERS
+    ]
+    # Agent object with specified tag/artist to query for
+    agent = QueryAgent(
+        origin_node=NODE_ID,
+        itinerary=itinerary,
+        state={"tag": tag, "artist": artist},
+    )
+
+    # Log agent creation and node path it will take
+    log_event("SEND", "/agent/query", {
+        "agent_id": agent.agent_id,
+        "tag": tag,
+        "artist": artist,
+        "itinerary": itinerary,
+    })
+
+    # Wait for aggregated results (non-blocking)
+    result = await run_and_migrate_agent(agent, NODE_ID)
+
+    # Sort artworks by newest first
+    artworks = sorted(
+        result["state"].get("results", {}).values(),
+        key=lambda a: a["created_at"],
+        reverse=True,
+    )
+
+    return {
+        "agent_id": result["agent_id"],
+        "origin_node": NODE_ID,
+        "status": result["status"],
+        "visited": result["visited"],
+        "skipped_nodes": result["state"].get("skipped_nodes", []),
+        "node_stats": result["state"].get("node_stats", {}),
+        "total_results": len(artworks),
+        "artworks": artworks,
+    }
 
 
 # POST Endpoints

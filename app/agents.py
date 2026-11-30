@@ -2,6 +2,7 @@ import uuid
 from abc import ABC, abstractmethod
 from typing import Any, Dict, List, Type
 import httpx
+from app.db import get_connection
 
 
 # Whitelisted registry of allowed agent classes (prevents arbitrary code execution)
@@ -122,3 +123,90 @@ async def run_and_migrate_agent(agent: MobileAgent, current_node_id: str) -> Dic
     # End of itinerary, mark complete and return final state to agent origin
     agent.status = "completed"
     return agent.to_dict()
+
+# Build mobile agent for querying from the abstract class
+@register_agent
+class QueryAgent(MobileAgent):
+    """
+    Migrates across nodes, executes local SQLite tag/artist search
+    on each VM, and aggregates deduplicated metadata into result set.
+    """
+
+    # Populated template function for local execution specified by abstract MobileAgent
+    def execute_local(self, node_id: str) -> None:
+        tag = (self.state.get("tag") or "").strip()
+        artist = (self.state.get("artist") or "").strip()
+        results = self.state.setdefault("results", {})
+        node_stats = self.state.setdefault("node_stats", {})
+
+        with get_connection() as conn:
+            # Tag and artist provided in search query
+            if tag and artist:
+                rows = conn.execute(
+                    """
+                    SELECT DISTINCT a.id, a.artist, a.title, a.file_path, a.created_at
+                    FROM artworks a
+                    JOIN tags t ON a.id = t.artwork_id
+                    WHERE a.artist LIKE ?
+                      AND (t.tag_value LIKE ? OR (t.tag_type || ':' || t.tag_value) LIKE ?)
+                    ORDER BY a.created_at DESC
+                    """,
+                    (f"%{artist}%", f"%{tag}%", f"%{tag}%"),
+                ).fetchall()
+
+            # Search via tag provided
+            elif tag:
+                rows = conn.execute(
+                    """
+                    SELECT DISTINCT a.id, a.artist, a.title, a.file_path, a.created_at
+                    FROM artworks a
+                    JOIN tags t ON a.id = t.artwork_id
+                    WHERE t.tag_value LIKE ? OR (t.tag_type || ':' || t.tag_value) LIKE ?
+                    ORDER BY a.created_at DESC
+                    """,
+                    (f"%{tag}%", f"%{tag}%"),
+                ).fetchall()
+
+            # Search via artist
+            elif artist:
+                rows = conn.execute(
+                    """
+                    SELECT id, artist, title, file_path, created_at
+                    FROM artworks
+                    WHERE artist LIKE ?
+                    ORDER BY created_at DESC
+                    """,
+                    (f"%{artist}%",),
+                ).fetchall()
+
+            # Search all artworks
+            else:
+                rows = conn.execute(
+                    """
+                    SELECT id, artist, title, file_path, created_at
+                    FROM artworks
+                    ORDER BY created_at DESC
+                    """
+                ).fetchall()
+
+            node_stats[node_id] = len(rows)
+
+            # Deduplication and results aggregation
+            for art_id, art_artist, title, file_path, created_at in rows:
+                if art_id not in results:
+                    tag_rows = conn.execute(
+                        "SELECT tag_type, tag_value FROM tags WHERE artwork_id = ?",
+                        (art_id,),
+                    ).fetchall()
+                    results[art_id] = {
+                        "artwork_id": art_id,
+                        "artist": art_artist,
+                        "title": title,
+                        "tags": [f"{t_type}:{t_val}" for t_type, t_val in tag_rows],
+                        "created_at": created_at,
+                        "found_on": [node_id],
+                    }
+
+                # Track every VM that holds a replica of this artwork
+                elif node_id not in results[art_id]["found_on"]:
+                    results[art_id]["found_on"].append(node_id)
