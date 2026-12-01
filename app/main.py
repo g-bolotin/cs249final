@@ -4,6 +4,8 @@ import uuid
 import json
 import sqlite3
 import logging
+import threading
+from app.gossip_protocol import Gossip
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from fastapi.staticfiles import StaticFiles
 from fastapi.responses import FileResponse
@@ -38,6 +40,7 @@ def log_event(direction: str, endpoint: str, payload: dict):
         "endpoint": endpoint,
         "payload": payload
     }
+    
     logger.info(json.dumps(entry))
     with get_connection() as conn:
         conn.execute(
@@ -330,7 +333,30 @@ async def subscribe(req: SubscriptionRequest):
     }
 
 # Entry point for gossip protocol
-# TODO: Make sure this works with whatever the final gossip protocol implementation is
+from app.gossip_protocol import Gossip
+gossip_node = Gossip(NODE_ID, os.getenv("NODE_ADDR", ""), SEED_PEERS)
+
+@app.on_event("startup")
+def start_gossiping():
+    gossip_node.start()
+    
+@app.on_event("shutdown")
+def stop_gossip():
+    gossip_node.stop_gossiping()
+
+@app.get("/members")
+def gossip_train():
+    with gossip_node.lock:
+        peers = {p: dict(info) for p, info in gossip_node.peers.items()}
+    
+    return {"node_id": NODE_ID, "peers": peers}
+
+# ping other nodes for their heartbeat + send messages and receive pong in return 
+@app.post("/heartbeat")
+def gossip_heartbeat(message: dict):
+    return gossip_node.process_request(message)
+
+# send and receive artwork across all nodes
 @app.post("/gossip")
 async def gossip(payload: dict):
     """
