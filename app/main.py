@@ -6,7 +6,6 @@ import sqlite3
 import logging
 import threading
 from app.gossip_protocol import Gossip
-#do the same for agents if they are in a separate file
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
 from app.db import init_db, get_db_path
 from pydantic import BaseModel
@@ -34,6 +33,7 @@ def log_event(direction: str, endpoint: str, payload: dict):
         "endpoint": endpoint,
         "payload": payload
     }
+    
     logger.info(json.dumps(entry))
     with sqlite3.connect(get_db_path()) as conn:
         conn.execute(
@@ -194,32 +194,30 @@ async def subscribe(req: SubscriptionRequest):
     }
 
 # Entry point for gossip protocol
-# TODO: Make sure this works with whatever the final gossip protocol implementation is
-# TODO: Add NODE_ADDR
-gossip = Gossip(NODE_ID, NODE_ADDR, SEED_PEERS, queue_local_notifs)
-gossip.lock = threading.Lock()
+from app.gossip_protocol import Gossip
+gossip_node = Gossip(NODE_ID, os.getenv("NODE_ADDR", ""), SEED_PEERS)
 
-def start_gossip():
-    gossip.start()
-
-def leave_gossip():
-    gossip.stop_gossiping() #swiper no swiping 
-
-def process_gossip(payload: dict):
-    log_event("RECV", "/gossip", payload)
+@app.on_event("startup")
+def start_gossiping():
+    gossip_node.start()
     
-    try:
-        return gossip.process_request(payload)
-    except ValueError as e:
-        raise HTTPException(status_code=400, detail=str(e))
+@app.on_event("shutdown")
+def stop_gossip():
+    gossip_node.stop_gossiping()
 
-def gossip_train_members():
-    with gossip.lock:
-        peers = {p: dict(info) for p, info in gossip.peers.items()}
-        
-    return {"node_id": NODE_ID, "gossip train caller": NODE_ADDR, "peers": peers}
+@app.get("/members")
+def gossip_train():
+    with gossip_node.lock:
+        peers = {p: dict(info) for p, info in gossip_node.peers.items()}
+    
+    return {"node_id": NODE_ID, "peers": peers}
 
-#idk if we need this anymore since there's an entire file dedicated to it --deanna
+# ping other nodes for their heartbeat + send messages and receive pong in return 
+@app.post("/heartbeat")
+def gossip_heartbeat(message: dict):
+    return gossip_node.process_request(message)
+
+# send and receive artwork across all nodes
 @app.post("/gossip")
 async def gossip(payload: dict):
     """

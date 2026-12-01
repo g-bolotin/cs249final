@@ -1,12 +1,11 @@
 import json
 import os
 import random
-import socket
 import sqlite3
 import threading
 import time
 import urllib.request
-from app.db import store_artwork, has_artwork, recent_artwork_ids, get_artworks
+from app.db import get_db_path
 
 infect_spread = int(os.getenv("INFECT_SPREAD", "2")) # how many random nodes get pinged 
 t = int(os.getenv("HEARTBEAT_INTERVAL", "2")) # time between heartbeats
@@ -14,18 +13,17 @@ max_missed = int(os.getenv("MAX_MISSED", "3")) # how many heartbeats can be miss
 ttl = int(os.getenv("TTL", "3600")) # how long artwork stays around in seconds
 
 def add_port(ip):
-    ip = ip.split().removeprefix("http://").rstrip("/")
+    ip = ip.strip().removeprefix("http://").rstrip("/")
     if ":" in ip: 
         return ip
     else:  
         return ip + ":8000"
 
 class Gossip:
-    def __init__(self, id, ip, peer_seeds, notify):
+    def __init__(self, id, ip, peer_seeds):
         self.id = id
-        self.ip = add_port(ip)
+        self.ip = add_port(ip) if ip else None # NODE_ADDR is needed when a node is joining through another seed 
         self.peer_seeds = peer_seeds
-        self.notify = notify
 
         self.heartbeat_sequence = 0
         self.alive = True
@@ -34,74 +32,60 @@ class Gossip:
         # local model for what nodes this one has seen
         self.peers = {}
         for p in peer_seeds:
-            p = add_port(peer_seeds)
+            p = add_port(p)
             if p != self.ip:
                 self.peers[p] = {"id": "?", "missed": 0, "alive": True}
         
     # Start the server socket and listen for incoming connections        
     def start(self):
         print(f"self.ip: {self.ip}, peer_seeds: {list(self.peers)}")
-        threading.Thread(target=self.heartbeat_sequence, daemon=True).start()
+        threading.Thread(target=self.heartbeat, daemon=True).start()
     
     # leave the gossip circle    
     def stop_gossiping(self):
         self.alive = False
         
         #while under a lock look for who is alive and then set yourself to leave and tell everyone else youre leaving
-        if self.lock:
+        with self.lock:
             peer_targets = [p for p in self.peers if self.peers[p]["alive"]]
             
-            for p in peer_targets:
-                self.peer_send(p, {"type": "leave", "id": self.id, "ip": self.ip, "heartbeat_sequence": self.heartbeat_sequence})
+        for p in peer_targets:
+            self.peer_sends(p, {"type": "leave", "id": self.id, "ip": self.ip, "heartbeat_sequence": self.heartbeat_sequence}, "/heartbeat")
             
-            print(f"{self.id}: is leaving gossip train")
+        print(f"{self.id}: is leaving gossip train")
             
     #### receiving messages 
     
     # Process the incoming request and return a response
     def process_request(self, message):
         command = message.get("type", "").lower() # grab the message
-        wanted_id = [] # place to hold artwork
+        
 
         if command == "ping":
-            self.merge(message.get("peers", []))
+            self.merge(message.get("peers", {}))
+            wanted_id = [] # place to hold artwork
             
-            for id in message.get("ids", []):
-                if id not in has_artwork(id):
-                    wanted_id.append(id)
-                
-                return {
-                    "type": "pong",
-                    "from": self.id,
-                    "sequence": message.get("sequence"),
-                    "peers": self.current_peers(),
-                    "wanted_ids": wanted_id
-                }
-        
-        # replication by another name        
-        elif command == "takethis": # send artworks across the nodes incase someone wants it so they dont have to always go back to the database
-            stored_artwork = []
             
-            for art in message.get("artworks", []):
-                new_art = store_artwork(art["artwork_id"], art["artist"], art["title"], art.get("created_at", time.time()), art.get("tags", []))
+            with sqlite3.connect(get_db_path()) as conn:
+                for id in message.get("ids", []):
+                    if conn.execute("SELECT 1 FROM artworks WHERE id = ?", (id,)).fetchone() is None:
+                        wanted_id.append(id)          
                 
-                if new_art:
-                    self.notify(art["artwork_id"], art["artist"], art["title"])
-                    stored_artwork.append(art["artwork_id"])
-                    
-            if stored_artwork:
-                return {
-                    "type": "ack",
-                    "from": self.id,
-                    "sequence": message.get("sequence"),
-                    "stored_artworks": stored_artwork
-                }
+            return {
+                "type": "pong",
+                "from": self.id,
+                "heartbeat_sequence": message.get("heartbeat_sequence"),
+                "peers": self.current_peers(),
+                "wanted_ids": wanted_id
+            }
                 
         elif command == "leave": # allows a node to leave the space
             leaving_ip = message.get("ip")
             with self.lock:
-                if leaving_ip in self.peers:
-                    self.peers[leaving_ip]["alive"] = False
+                for p, info in self.peers.items():
+                    if p == leaving_ip or info["id"] == message.get("id"):
+                        info["alive"] = False
+              
                 
                 print(f"{self.id}: {leaving_ip} has left the gossip train")
                 
@@ -114,14 +98,18 @@ class Gossip:
     # self explanitory
     def ping(self):
         self.heartbeat_sequence += 1
+        with sqlite3.connect(get_db_path()) as conn:
+            rows = conn.execute("SELECT id FROM artworks WHERE created_at >= ?", (time.time() - ttl,)).fetchall()
         
         return{
+            
             "type": "ping",
             "from": self.id,
             "ip": self.ip,
-            "sequence": self.heartbeat_sequence,
-            "peers": self.peers(),
-            "artwork": recent_artwork_ids(ttl)
+            "heartbeat_sequence": self.heartbeat_sequence,
+            "peers": self.current_peers(),
+            "ids": [r[0] for r in rows]
+            
         }
     
     # heartbeating 
@@ -131,23 +119,31 @@ class Gossip:
             with self.lock: # dont want available people to be changing on us
                 eligible_victims = list(self.peers)
             
-            targets = random.sample(eligible_victims, min(infect_spread), len(eligible_victims)) # how the pinging will spread (via the epidemic)
+            targets = random.sample(eligible_victims, min(infect_spread, len(eligible_victims))) # how the pinging will spread (via the epidemic)
 
             # for peers that have been selected go ping them
             for p in targets:
-                ping = self.ping()
-                ack = self.peer_sends(p, ping)
+                if not self.alive:
+                    break # leave the round we are ded
                 
+                ping = self.ping()
+                ack = self.peer_sends(p, ping, "/heartbeat")
+                
+                if ack is not None and ack.get("from") == self.id:
+                    with self.lock:
+                        del self.peers[p]
+                    continue    
+                        
                 with self.lock: # when/if you get back an ack see if they are alive and healty or havent respond
-                    if ack is None or ack.get("heartbeat_sequence") != ping.get("hearbeat_sequence"):
+                    if ack is None or ack.get("heartbeat_sequence") != ping.get("heartbeat_sequence"):
                         self.peers[p]["missed"] += 1
                         if self.peers[p]["missed"] >= max_missed and self.peers[p]["alive"]:
                             self.peers[p]["alive"] = False
-                            print(f"{self.id} thinks {self.peers[p]["id"]} is gone")
-                        else:
-                            self.peers[p]["id"] = ack.get("from")
-                            self.peers[p]["missed"] = 0
-                            self.peers[p]["alive"] = True
+                            print(f"{self.id} thinks {self.peers[p]['id']} is gone")
+                    else:
+                        self.peers[p]["id"] = ack.get("from")
+                        self.peers[p]["missed"] = 0
+                        self.peers[p]["alive"] = True
                                         
                 if ack is None or ack.get("heartbeat_sequence") != ping.get("heartbeat_sequence"):
                     continue  
@@ -163,16 +159,31 @@ class Gossip:
                               
     # send around the artwork so we dont have to continuously go to the database aka replication by another name
     def nntp_takethis(self, target, ids):
-        ack = self.peer_sends(target, {"type": "takethis", "from": self.id, "artworks": get_artworks(ids)})
+        artworks = []
         
-        if ack is None:
-            print(f"Unable to send, {target} is unreachable")
-
+        with sqlite3.connect(get_db_path()) as conn:
+            for art_id in ids:
+                row = conn.execute("SELECT id, artist, title, created_at FROM artworks WHERE id = ?", 
+                                   (art_id,)).fetchone()
+                
+                if row:
+                    tags = conn.execute("SELECT tag_type, tag_value FROM tags WHERE artwork_id = ?",
+                    (art_id,)).fetchall()
+                    
+                    artworks.append({"event_type": "PUBLISH", "from": self.id, "artwork_id": row[0], "artist": row[1], "title": row[2], "timestamp": row[3], "tags": tags})
+        
+        for art in artworks:
+            ack = self.peer_sends(target, art)
+            
+            if ack is None:
+                print(f"Unable to send, {target} can't be reached") 
+                return       
+                    
     # how we send messages to other nodes   
-    def peer_sends(self, target, msg):
+    def peer_sends(self, target, msg, path="/gossip"):
         request = urllib.request.Request(
             
-            f"http://{target}/gossip",
+            f"http://{target}{path}",
             data = json.dumps(msg).encode("utf-8"),
             headers = {"Content-Type": "application/json"},
             method = "POST"
@@ -189,7 +200,9 @@ class Gossip:
     
     # which nodes are alive from this node's perspective
     def current_peers(self):
-        current = {self.ip: {"id": self.id}}
+        current = {}
+        if self.ip:
+            current[self.ip] = {"id": self.id}
         
         with self.lock:
             
@@ -203,8 +216,8 @@ class Gossip:
     # if we happen to see a new node lets add it to our memory of seen and alive nodes           
     def merge(self, incoming):
         with self.lock:
-            for p, info in incoming:
-                if p == self.ip or p in self.peers:
+            for p, info in incoming.items():
+                if p == self.ip or p in self.peers or info["id"] == self.id:
                     continue
             
                 self.peers[p] = {"id": info["id"], "missed": 0, "alive": True}
