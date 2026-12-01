@@ -4,6 +4,7 @@ import random
 import sqlite3
 import threading
 import time
+import socket
 import urllib.request
 from app.db import get_db_path
 
@@ -25,19 +26,26 @@ class Gossip:
         self.ip = add_port(ip) if ip else None # NODE_ADDR is needed when a node is joining through another seed 
         self.peer_seeds = peer_seeds
 
+        self.serverSocket = None
         self.heartbeat_sequence = 0
+        self.time = time.time()
         self.alive = True
         self.lock = threading.Lock()
         
-        # local model for what nodes this one has seen
         self.peers = {}
         for p in peer_seeds:
             p = add_port(p)
             if p != self.ip:
-                self.peers[p] = {"id": "?", "missed": 0, "alive": True}
+                self.peers[p] = {"id": "?", "last_heartbeat": time.time(), "alive": True}
+        
+        # failure detection
+        self.whoisalive = {p: True for p in self.peer_seeds}
+        self.missed_heartbeats = {p: 0 for p in self.peer_seeds}
+        self.alive_lock = threading.Lock()
         
     # Start the server socket and listen for incoming connections        
     def start(self):
+        
         print(f"self.ip: {self.ip}, peer_seeds: {list(self.peers)}")
         threading.Thread(target=self.heartbeat, daemon=True).start()
     
@@ -54,7 +62,55 @@ class Gossip:
             
         print(f"{self.id}: is leaving gossip train")
             
-    #### receiving messages 
+    def connection(self):
+        while True:
+            try:
+                clientSocket, addr = self.serverSocket.accept() # accept le connection
+                print(f"connection from {addr} has been established") #get rid of later tis for debugging
+                threading.Thread(target=self.listen_linda, args=(clientSocket, addr), daemon=True).start()
+            
+            except Exception as e:
+                print(f"error occurred while accepting connection: {e}")
+                break
+            
+    def listen_linda(self, clientSocket, text):
+        data = b""
+        
+        try:
+            while True: # while listening for a message
+                data_chunk = clientSocket.recv(1024)
+                
+                if not data_chunk:
+                    break
+                
+                data += data_chunk
+                
+                while b"\n" in data: # rip up the data into something we can read
+                    line, data = data.split(b"\n", 1)
+                    text = line.decode("utf-8").strip()
+                    
+                    if not text: 
+                        continue
+                    
+                    try:
+                        response = self.process_request(text) # send the response to the processing block
+                    except ValueError:
+                        response = json.dumps(create_error("BAD_REQUEST", "invalid JSON"))
+                    
+                    if response is None:
+                        clientSocket.sendall((json.dumps({"status": "ok", "operation": "quit"}) + "\n" ).encode("utf-8"))
+                        return
+                    
+                    clientSocket.sendall((response + "\n").encode("utf-8")) # take the response and send into the ether
+                
+        except socket.timeout:
+            print("socket timeouted")
+        
+        except Exception as e:
+            print(f"error occurred: {e}")
+        
+        finally:
+            clientSocket.close()
     
     # Process the incoming request and return a response
     def process_request(self, message):
@@ -88,7 +144,6 @@ class Gossip:
               
                 
                 print(f"{self.id}: {leaving_ip} has left the gossip train")
-                
                 return {"type": "ack", "from": self.id}
             
         raise ValueError("Unknown command: " + command)
@@ -205,20 +260,26 @@ class Gossip:
             current[self.ip] = {"id": self.id}
         
         with self.lock:
-            
             for p, info in self.peers.items():
-                
-                if info["alive"] and info["id"] != "?":
-                    current[p] = {"id": info["id"]}
-        
-        return current   
-     
-    # if we happen to see a new node lets add it to our memory of seen and alive nodes           
-    def merge(self, incoming):
+                view[p] = {"id": info["id"], "last_heartbeat": info["last_heartbeat"], "alive": info["alive"]}
+        return view
+    
+    def merge(self, incoming_peers):
+        now = time.time()
         with self.lock:
             for p, info in incoming.items():
                 if p == self.ip or p in self.peers or info["id"] == self.id:
                     continue
-            
-                self.peers[p] = {"id": info["id"], "missed": 0, "alive": True}
-                print(f"{self.id}: {p} has joined the gossip train")
+                
+                mine = self.peers.get(p)
+                if p not in self.peers or info["last_heartbeat"] > self.peers[p]["last_heartbeat"]:
+                    self.peers[p] = {"id": info["id"], "last_heartbeat": info["last_heartbeat"], "alive": True}
+                    print (f"{self.id}: merged peer {p} with last heartbeat {info['last_heartbeat']}")
+                    
+                elif info["heartbeat_sequence"] > self.peers[p]["heartbeat_sequence"]:
+                    if mine["status"] in ("left", "dead"):
+                        print(f"{self.id}: ignoring heartbeat from {p} because it has left or is dead")
+                    mine["id"] = info["id"]
+                    mine["last_heartbeat"] = now
+                    mine["status"] = "alive"
+                    mine["heartbeat_sequence"] = info["heartbeat_sequence"]

@@ -55,7 +55,23 @@ def test_stub_endpoints():
     })
     assert res.status_code == 200
 
-    # /gossip and /agent can take arbitrary dictionaries as payloads
-    for endpoint in ["/gossip", "/agent"]:
-        res = client.post(endpoint, json={"test": "payload"})
-        assert res.status_code == 200
+    # /agent expects a registered MobileAgent payload
+    res = client.post("/agent", json={
+        "agent_class": "QueryAgent",
+        "origin_node": "test-node",
+        "itinerary": [],
+        "state": {"tag": "csm"}
+    })
+    assert res.status_code == 200
+
+    # Test unregistered class prevention
+    bad_res = client.post("/agent", json={
+        "agent_class": "MaliciousAgent",
+        "origin_node": "test-node",
+        "itinerary": []
+    })
+    assert bad_res.status_code == 400
+
+    # TODO: Update for testing real gossip payloads
+    res = client.post("/gossip", json={"test": "payload"})
+    assert res.status_code == 200
