@@ -13,6 +13,7 @@ from app.db import init_db, get_connection
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 from app.agents import MobileAgent, QueryAgent, NotificationDispatchAgent, run_and_migrate_agent, save_checkpoint_local
+import base64
 
 # Node/Peer IDs
 NODE_ID = os.getenv("NODE_ID", "node-local")
@@ -372,7 +373,10 @@ async def gossip(payload: dict):
         Receives gossip payloads from peer nodes.
         Expected payload structure: {"event_type": "PUBLISH", "artwork_id": "...", "artist": "...", "title": "...", ...}
         """
-    log_event("RECV", "/gossip", payload)
+    # Strip encoded image data to avoid dumping large chunk of data into message_log and stdout
+    log_payload = {k: v for k, v in payload.items() if k != "image_b64"}
+    log_payload["has_image"] = bool(payload.get("image_b64"))
+    log_event("RECV", "/gossip", log_payload)
 
     event_type = payload.get("event_type")
     if event_type == "PUBLISH":
@@ -387,10 +391,27 @@ async def gossip(payload: dict):
 
             # If received via gossip from another node, log it locally so followers get notified
             if not exists:
+
+                # Decode image data so it can be displayed on peer nodes, not just original uploader
+                file_path = "gossiped_metadata_only"
+                image_b64 = payload.get("image_b64")
+                image_filename = payload.get("image_filename")
+
+                if image_b64 and image_filename:
+                    # os.path.basename prevents path-traversal filenames
+                    safe_name = os.path.basename(image_filename)
+                    target_path = os.path.join(IMAGE_DIR, safe_name)
+                    try:
+                        with open(target_path, "wb") as f:
+                            f.write(base64.b64decode(image_b64))
+                        file_path = target_path
+                    except Exception as e:
+                        logger.warning(f"Failed to decode gossiped image for {art_id}: {e}")
+
                 with get_connection() as conn:
                     conn.execute(
                         "INSERT OR IGNORE INTO artworks VALUES (?, ?, ?, ?, ?)",
-                        (art_id, artist, title, "gossiped_metadata_only", payload.get("timestamp", time.time()))
+                        (art_id, artist, title, file_path, payload.get("timestamp", time.time()))
                     )
                     # Reconstruct tags on peer nodes
                     for t_type, t_val in payload.get("tags", []):
