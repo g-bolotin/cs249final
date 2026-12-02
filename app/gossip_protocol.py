@@ -5,7 +5,8 @@ import sqlite3
 import threading
 import time
 import urllib.request
-from app.db import get_db_path
+from app.db import get_connection
+import base64
 
 infect_spread = int(os.getenv("INFECT_SPREAD", "2")) # how many random nodes get pinged 
 t = int(os.getenv("HEARTBEAT_INTERVAL", "2")) # time between heartbeats
@@ -66,7 +67,7 @@ class Gossip:
             wanted_id = [] # place to hold artwork
             
             
-            with sqlite3.connect(get_db_path()) as conn:
+            with get_connection() as conn:
                 for id in message.get("ids", []):
                     if conn.execute("SELECT 1 FROM artworks WHERE id = ?", (id,)).fetchone() is None:
                         wanted_id.append(id)          
@@ -98,7 +99,7 @@ class Gossip:
     # self explanitory
     def ping(self):
         self.heartbeat_sequence += 1
-        with sqlite3.connect(get_db_path()) as conn:
+        with get_connection() as conn:
             rows = conn.execute("SELECT id FROM artworks WHERE created_at >= ?", (time.time() - ttl,)).fetchall()
         
         return{
@@ -161,16 +162,34 @@ class Gossip:
     def nntp_takethis(self, target, ids):
         artworks = []
         
-        with sqlite3.connect(get_db_path()) as conn:
+        with get_connection() as conn:
             for art_id in ids:
-                row = conn.execute("SELECT id, artist, title, created_at FROM artworks WHERE id = ?", 
+                row = conn.execute("SELECT id, artist, title, file_path, created_at FROM artworks WHERE id = ?",
                                    (art_id,)).fetchone()
                 
                 if row:
+                    a_id, artist, title, file_path, created_at = row
                     tags = conn.execute("SELECT tag_type, tag_value FROM tags WHERE artwork_id = ?",
                     (art_id,)).fetchall()
-                    
-                    artworks.append({"event_type": "PUBLISH", "from": self.id, "artwork_id": row[0], "artist": row[1], "title": row[2], "timestamp": row[3], "tags": tags})
+
+                    image_b64 = None
+                    image_filename = None
+                    if file_path and file_path != "gossiped_metadata_only" and os.path.exists(file_path):
+                        with open(file_path, "rb") as f:
+                            image_b64 = base64.b64encode(f.read()).decode("ascii")
+                        image_filename = os.path.basename(file_path)
+
+                    artworks.append({
+                        "event_type": "PUBLISH",
+                        "from": self.id,
+                        "artwork_id": row[0],
+                        "artist": row[1],
+                        "title": row[2],
+                        "timestamp": row[4],
+                        "tags": tags,
+                        "image_filename": image_filename,
+                        "image_b64": image_b64,
+                    })
         
         for art in artworks:
             ack = self.peer_sends(target, art)
@@ -192,7 +211,7 @@ class Gossip:
         
         # read any responses gathered 
         try:
-            with urllib.request.urlopen(request, timeout=2) as response:
+            with urllib.request.urlopen(request, timeout=5) as response:
                 return json.loads(response.read().decode("utf-8"))
             
         except (OSError, ValueError):
