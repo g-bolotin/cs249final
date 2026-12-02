@@ -23,3 +23,5 @@ tomli==2.5.0
 typing-inspection==0.4.5
 typing_extensions==4.16.0
 uvicorn==0.54.0
+pwdlib[argon2]==0.4.2
+pyjwt==2.15.1
