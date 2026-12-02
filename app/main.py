@@ -108,6 +108,16 @@ def queue_local_notifs(artwork_id: str, artist: str, title: str) -> list[str]:
         })
     return notified_users
 
+# Allows mobile agent functions to pull from living nodes marked in gossip instead of static list
+def get_live_peer_urls() -> list[str]:
+    with gossip_node.lock:
+        live = [
+            p if p.startswith("http") else f"http://{p}"
+            for p, info in gossip_node.peers.items()
+            if info["alive"]
+        ]
+    return live or [p if p.startswith("http") else f"http://{p}" for p in SEED_PEERS]
+
 # GET Endpoints
 # Serving UI
 @app.get("/")
@@ -220,7 +230,7 @@ async def launch_query_agent(
     # Nodes popped as visited
     itinerary = [
         p if p.startswith("http") else f"http://{p}"
-        for p in SEED_PEERS
+        for p in get_live_peer_urls() # live SEED_PEERS
     ]
     # Agent object with specified tag/artist to query for
     agent = QueryAgent(
@@ -333,7 +343,6 @@ async def subscribe(req: SubscriptionRequest):
     }
 
 # Entry point for gossip protocol
-from app.gossip_protocol import Gossip
 gossip_node = Gossip(NODE_ID, os.getenv("NODE_ADDR", ""), SEED_PEERS)
 
 @app.on_event("startup")
@@ -376,13 +385,19 @@ async def gossip(payload: dict):
             with get_connection() as conn:
                 exists = conn.execute("SELECT 1 FROM artworks WHERE id = ?", (art_id,)).fetchone()
 
+            # If received via gossip from another node, log it locally so followers get notified
             if not exists:
-                # If received via gossip from another node, log it locally so followers get notified
                 with get_connection() as conn:
                     conn.execute(
                         "INSERT OR IGNORE INTO artworks VALUES (?, ?, ?, ?, ?)",
                         (art_id, artist, title, "gossiped_metadata_only", payload.get("timestamp", time.time()))
                     )
+                    # Reconstruct tags on peer nodes
+                    for t_type, t_val in payload.get("tags", []):
+                        conn.execute(
+                            "INSERT INTO tags (artwork_id, tag_type, tag_value) VALUES (?, ?, ?)",
+                            (art_id, t_type, t_val)
+                        )
                 queue_local_notifs(art_id, artist, title)
 
     return {"status": "gossip_processed", "node_id": NODE_ID}
@@ -440,7 +455,7 @@ async def launch_dispatch_agent(delay_per_item: float = 0.0):
     Creates NotificationDispatchAgent to send all local queued notifications,
     replicating checkpoints to SEED_PEERS after each send.
     """
-    peer_urls = [p if p.startswith("http") else f"http://{p}" for p in SEED_PEERS]
+    peer_urls = [p if p.startswith("http") else f"http://{p}" for p in get_live_peer_urls()] # live SEED_PEERS
     agent = NotificationDispatchAgent(
         origin_node=NODE_ID,
         itinerary=[],

@@ -5,7 +5,7 @@ import sqlite3
 import threading
 import time
 import urllib.request
-from app.db import get_db_path
+from app.db import get_db_path, get_connection
 
 infect_spread = int(os.getenv("INFECT_SPREAD", "2")) # how many random nodes get pinged 
 t = int(os.getenv("HEARTBEAT_INTERVAL", "2")) # time between heartbeats
@@ -66,7 +66,7 @@ class Gossip:
             wanted_id = [] # place to hold artwork
             
             
-            with sqlite3.connect(get_db_path()) as conn:
+            with get_connection() as conn:
                 for id in message.get("ids", []):
                     if conn.execute("SELECT 1 FROM artworks WHERE id = ?", (id,)).fetchone() is None:
                         wanted_id.append(id)          
@@ -98,7 +98,7 @@ class Gossip:
     # self explanitory
     def ping(self):
         self.heartbeat_sequence += 1
-        with sqlite3.connect(get_db_path()) as conn:
+        with get_connection() as conn:
             rows = conn.execute("SELECT id FROM artworks WHERE created_at >= ?", (time.time() - ttl,)).fetchall()
         
         return{
@@ -161,7 +161,7 @@ class Gossip:
     def nntp_takethis(self, target, ids):
         artworks = []
         
-        with sqlite3.connect(get_db_path()) as conn:
+        with get_connection() as conn:
             for art_id in ids:
                 row = conn.execute("SELECT id, artist, title, created_at FROM artworks WHERE id = ?", 
                                    (art_id,)).fetchone()
