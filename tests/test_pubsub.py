@@ -16,6 +16,10 @@ init_db()
 
 from fastapi.testclient import TestClient
 from app.main import app
+from app.auth import get_current_active_user, User
+
+app.dependency_overrides[get_current_active_user] = lambda: User(username="test-user") #account for testing purposes
+
 
 client = TestClient(app)
 

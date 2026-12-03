@@ -4,6 +4,7 @@ import subprocess
 import sys
 import time
 import urllib.error
+import urllib.parse
 import urllib.request
 import uuid
 
@@ -35,6 +36,11 @@ COMPOSE_FILE = os.path.join(PROJECT, "docker-compose.yml")
 NAME = "art-check"
 FAKE_PNG = b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR"
 RUN = uuid.uuid4().hex[:6] # artist and follower names are new every run
+# Each node keeps its own accounts and its own token key, so the script makes the same account on every node
+# and keeps one token per node (TOKENS[base url])
+USER = os.getenv("CHECK_USER", "docker-check")
+PASSWORD = os.getenv("CHECK_PASSWORD", "docker-check-pw")
+TOKENS = {}
 results = [] # (PASS / FAIL / SKIP, check, note)
 
 
@@ -91,12 +97,16 @@ def send(request):
     except (OSError, ValueError):
         return None, None
 
+# the "Authorization: Bearer ..." header for this node, if we've logged in there
+def token_header(base):
+    return {"Authorization": f"Bearer {TOKENS[base]}"} if base in TOKENS else {}
+
 def get(base, path):
-    return send(urllib.request.Request(base + path))
+    return send(urllib.request.Request(base + path, headers=token_header(base)))
 
 def post_json(base, path, payload):
     return send(urllib.request.Request(base + path, data=json.dumps(payload).encode(),
-                                       headers={"Content-Type": "application/json"}, method="POST"))
+                                       headers={"Content-Type": "application/json", **token_header(base)}, method="POST"))
 
 # /publish takes a form with an image, so build the multipart body by hand
 def publish(base, artist, title, tags):
@@ -108,7 +118,7 @@ def publish(base, artist, title, tags):
     body += FAKE_PNG + f"\r\n--{boundary}--\r\n".encode()
 
     status, res = send(urllib.request.Request(base + "/publish", data=body,
-                                              headers={"Content-Type": f"multipart/form-data; boundary={boundary}"}, method="POST"))
+                                              headers={"Content-Type": f"multipart/form-data; boundary={boundary}", **token_header(base)}, method="POST"))
     if status != 200:
         return None, None
     return res["artwork_id"], res["notified_count"]
@@ -158,6 +168,53 @@ def record(ok, check, note=""):
 
 #### checks
 
+# POST /register (JSON) -> status code
+def register(base, username, password):
+    status, _ = send(urllib.request.Request(base + "/register", data=json.dumps({"username": username, "password": password}).encode(),
+                                            headers={"Content-Type": "application/json"}, method="POST"))
+    return status
+
+# POST /token (form) -> (status code, token or None)
+def get_token(base, username, password):
+    form = urllib.parse.urlencode({"username": username, "password": password}).encode()
+    status, body = send(urllib.request.Request(base + "/token", data=form,
+                                               headers={"Content-Type": "application/x-www-form-urlencoded"}, method="POST"))
+    return status, (body or {}).get("access_token")
+
+# log in on one node and keep the token for it (used again after a node restarts, since that gives it a new key)
+def log_in(base):
+    status, token = get_token(base, USER, PASSWORD)
+    if token:
+        TOKENS[base] = token
+    return status
+
+# Accounts (app/auth.py): make an account on every node, log in on every node
+def check_login(nodes):
+    names = list(nodes)
+    first, last = nodes[names[0]], nodes[names[-1]]
+
+    art_id, _ = publish(last, "nobody", "no_token", "user:x")
+    record(art_id is None, f"{names[-1]}: publish without logging in is refused")
+
+    for name, base in nodes.items():
+        status = register(base, USER, PASSWORD)
+        record(status == 200, f"{name}: create account '{USER}'", f"status {status}")
+        status = log_in(base)
+        record(status == 200, f"{name}: log in as '{USER}'", f"status {status}")
+
+    status = register(first, USER, "something-else")
+    record(status == 400, f"{names[0]}: same username twice is refused", f"status {status}")
+    status, _ = get_token(first, USER, "wrong-password")
+    record(status == 401, f"{names[0]}: wrong password is refused", f"status {status}")
+
+    art_id, _ = publish(last, f"artist-{RUN}-login", "with_token", "user:x")
+    record(art_id is not None, f"{names[-1]}: publish works after logging in")
+
+    # a token only works on the node that gave it out, even for the same username
+    if len(names) > 1 and first in TOKENS:
+        status, _ = send(urllib.request.Request(last + "/users/me/", headers={"Authorization": f"Bearer {TOKENS[first]}"}))
+        record(status == 401, f"{names[-1]}: refuses the token from {names[0]}", f"status {status}")
+
 def check_health(nodes):
     ids = {}
     for name, base in nodes.items():
@@ -190,9 +247,14 @@ def check_endpoints(name, base):
     status, _ = post_json(base, "/subscribe", {"subscriber_id": "x", "target_type": "song", "target_value": "y", "action": "follow"})
     record(status == 400, f"{name}: /subscribe rejects target_type 'song'", f"status {status}")
 
-    # /agent stub
-    status, body = post_json(base, "/agent", {"test": "payload"})
-    record(status == 200, f"{name}: /agent answers", f"{body}")
+    # /agent runs a registered agent (a QueryAgent with no other stops, so it only searches this node)
+    status, body = post_json(base, "/agent", {"agent_class": "QueryAgent", "origin_node": "docker-check",
+                                              "itinerary": [], "state": {"q": "nothing"}})
+    record(status == 200 and (body or {}).get("status") == "completed", f"{name}: /agent runs a QueryAgent", f"status {status}")
+
+    # /agent rejects agent classes that aren't registered
+    status, _ = post_json(base, "/agent", {"agent_class": "MaliciousAgent", "origin_node": "docker-check", "itinerary": []})
+    record(status == 400, f"{name}: /agent rejects an unregistered agent class", f"status {status}")
 
     # /gossip with a PUBLISH message, the format main.py's /gossip expects from another node
     artist, follower = f"artist-{RUN}-gossip", f"follower-{RUN}-gossip"
@@ -271,6 +333,11 @@ def check_crash(nodes, ids, saved, has_members):
         return
     record(True, f"{victim} comes back after docker compose start")
 
+    status, _ = get(nodes[victim], "/users/me/")
+    record(status == 401, f"{victim}: token from before the restart is refused (new key)", f"status {status}")
+    status = log_in(nodes[victim])
+    record(status == 200, f"{victim}: account survived the restart, log in again works", f"status {status}")
+
     old_follower, old_art = saved[victim]
     record(len(notifications(nodes[victim], old_follower, old_art)) == 1,
            f"{victim}'s data survived the restart (docker volume)")
@@ -296,6 +363,7 @@ def check_graceful_stop(nodes, ids, has_members):
     compose("start", victim)
     took = wait_until(lambda: healthy(nodes[victim]), 60)
     record(took is not None, f"{victim} comes back after docker compose start")
+    log_in(nodes[victim]) # restarted node has a new key
 
 
 #### main
@@ -325,6 +393,7 @@ def main():
     print("  nodes: " + ", ".join(f"{n} -> {b}" for n, b in nodes.items()))
 
     print("\n2. Each node")
+    check_login(nodes)
     ids = check_health(nodes)
     saved = {name: check_on_its_own(name, base) for name, base in nodes.items()}
     first = list(nodes)[0]
