@@ -4,6 +4,7 @@ A decentralized, fail-resilient pub/sub artwork archive built with **FastAPI**, 
 
 # Division of Work
 Deanna was responsible for implementing gossip protocol, user authentication, and hooking those up to the main FastAPI endpoints.
+
 Galit was responsible for FastAPI and database setup, mobile agent implementation, and documentation/testing.
 
 ## Key Features
