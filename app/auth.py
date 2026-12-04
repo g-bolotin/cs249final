@@ -1,4 +1,4 @@
-from datetime import UTC, datetime, timedelta
+from datetime import timezone, datetime, timedelta
 from typing import Annotated
 import jwt
 from fastapi import Depends, FastAPI, HTTPException, status, APIRouter
@@ -10,6 +10,9 @@ from app.db import get_connection
 import secrets
 import sqlite3
 import time
+import os
+
+UTC = timezone.utc
 
 class NewUser(BaseModel):
     username: str
@@ -32,7 +35,7 @@ class User(BaseModel):
 class UserInDB(User):
     hashed_password: str
 
-SECRET_KEY = secrets.token_hex(32)
+SECRET_KEY = os.getenv("JWT_SECRET", "cs249-shared-dev-secret-change-me")
 ALGORITHM = "HS256" #SHA256
 ACCESS_TOKEN_EXPIRE_MINUTES = 30
 
@@ -43,7 +46,6 @@ DUMMY_HASH = password_hash.hash("dummypassword")
 
 oauth2_scheme = OAuth2PasswordBearer(tokenUrl="token")
 
-app = FastAPI()
 router = APIRouter()
 
 def verify_password(plain_password, hashed_password):
@@ -98,10 +100,13 @@ async def get_current_user(token: Annotated[str, Depends(oauth2_scheme)]):
         token_data = TokenData(username=username)
     except InvalidTokenError:
         raise credentials_exception
+
+    # If the user exists locally, respect their disabled flag;
+    # otherwise trust the signed JWT so failover to another VM works seamlessly.
     user = get_user(username=token_data.username)
-    if user is None:
-        raise credentials_exception
-    return user
+    if user is not None:
+        return user
+    return User(username=token_data.username, disabled=False)
 
 
 async def get_current_active_user(

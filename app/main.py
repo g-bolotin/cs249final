@@ -143,6 +143,10 @@ async def health():
 # Get subscriber's notif inbox
 @app.get("/notifications/{subscriber_id}")
 async def get_notifs(subscriber_id: str, current_user: Annotated[User, Depends(get_current_active_user)]):
+    # Prevent user from viewing others' notifs
+    if subscriber_id != current_user.username:
+        raise HTTPException(status_code=403, detail="Cannot view another user's notifications")
+
     with get_connection() as conn:
         rows = conn.execute(
             """
@@ -284,11 +288,13 @@ async def launch_query_agent(
 @app.post("/publish")
 async def publish(
     current_user: Annotated[User, Depends(get_current_active_user)], #our login grabber
-    artist: str = Form(...),
     title: str = Form(...),
-    tags: str = Form(...),  # comma-separated e.g. "franchise:journey,author:thatgamecompany,user:fantasylover"
-    image: UploadFile = File(...)
+    tags: str = Form(...), # comma-separated e.g. "franchise:journey,author:thatgamecompany,user:fantasylover"
+    image: UploadFile = File(...),
+    artist: str | None = Form(None),
 ):
+    artist = current_user.username
+
     # Pull image file
     art_id = str(uuid.uuid4())
     ts = time.time()
@@ -315,7 +321,7 @@ async def publish(
 
 # Subscribe to a post
 class SubscriptionRequest(BaseModel):
-    subscriber_id: str
+    subscriber_id: str | None = None
     target_type: str  # Must be "artist" or "work"
     target_value: str
     action: str = "follow"  # follow or unfollow
@@ -323,6 +329,7 @@ class SubscriptionRequest(BaseModel):
 #handles subscriptions based on who is the current user for a given node
 @app.post("/subscribe")
 async def subscribe(req: SubscriptionRequest, current_user: Annotated[User, Depends(get_current_active_user)]):
+    subscriber_id = current_user.username
 
     # Request integrity check
     if req.target_type not in ("artist", "work"):
@@ -336,13 +343,13 @@ async def subscribe(req: SubscriptionRequest, current_user: Annotated[User, Depe
         if req.action == "follow":
             conn.execute(
                 "INSERT OR IGNORE INTO subscriptions VALUES (?, ?, ?, ?)",
-                (req.subscriber_id, req.target_type, req.target_value, ts)
+                (subscriber_id, req.target_type, req.target_value, ts)
             )
         # Otherwise unfollow (remove from subscriptions)
         else:
             conn.execute(
                 "DELETE FROM subscriptions WHERE subscriber_id=? AND target_type=? AND target_value=?",
-                (req.subscriber_id, req.target_type, req.target_value)
+                (subscriber_id, req.target_type, req.target_value)
             )
 
     # Log and send request

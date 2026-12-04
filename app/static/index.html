@@ -6,15 +6,17 @@
   <title>Pub/Sub Art Platform</title>
   <style>
     body { font-family: system-ui, sans-serif; max-width: 1000px; margin: 0 auto; padding: 20px; background: #f6f7f9; color: #222; }
-    header { display: flex; justify-content: space-between; align-items: center; background: #1e293b; color: #fff; padding: 14px 20px; border-radius: 8px; margin-bottom: 20px; }
+    header { display: flex; justify-content: space-between; align-items: center; background: #1e293b; color: #fff; padding: 14px 20px; border-radius: 8px; margin-bottom: 16px; }
     .badge { background: #10b981; padding: 4px 10px; border-radius: 12px; font-size: 0.85rem; font-weight: bold; }
     .grid { display: grid; grid-template-columns: 1fr 1fr; gap: 20px; margin-bottom: 20px; }
-    .card { background: #fff; padding: 16px; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); }
+    .card { background: #fff; padding: 16px; border-radius: 8px; box-shadow: 0 1px 4px rgba(0,0,0,0.08); margin-bottom: 20px; }
+    .grid .card { margin-bottom: 0; }
     h2 { margin-top: 0; font-size: 1.1rem; border-bottom: 1px solid #eee; padding-bottom: 8px; }
     input, select, button { width: 100%; padding: 8px; margin: 6px 0; box-sizing: border-box; border: 1px solid #ccc; border-radius: 4px; }
     button { background: #2563eb; color: #fff; border: none; cursor: pointer; font-weight: 600; }
     button:hover { background: #1d4ed8; }
     .btn-secondary { background: #64748b; }
+    .btn-secondary:hover { background: #475569; }
     .feed { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 16px; margin-top: 12px; }
     .art-item { border: 1px solid #e2e8f0; border-radius: 6px; padding: 10px; background: #fafafa; }
     .art-item img { width: 100%; height: 180px; object-fit: cover; border-radius: 4px; background: #e2e8f0; }
@@ -22,6 +24,7 @@
     .tag { display: inline-block; background: #e0e7ff; color: #3730a3; padding: 2px 6px; border-radius: 4px; font-size: 0.75rem; margin: 2px; }
     .notif-item { padding: 8px; border-bottom: 1px solid #eee; font-size: 0.9rem; }
     .status-msg { font-size: 0.85rem; color: #0f766e; margin-top: 6px; }
+    .failover-banner { font-size: 0.85rem; color: #c2410c; margin-top: 6px; font-weight: 500; }
   </style>
 </head>
 <body>
@@ -32,64 +35,77 @@
     <div>Node: <span id="node-id" class="badge">Loading...</span></div>
   </header>
 
-  <!-- Cluster Status & Node Switcher -->
-  <div class="card" style="margin-bottom: 20px; display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
-    <div>
-      <strong>Cluster Nodes:</strong>
-      <span id="cluster-pills" style="margin-left: 8px;">Discovering...</span>
-    </div>
-    <div id="failover-banner" style="font-size: 0.85rem; color: #b45309; font-weight: 600;"></div>
-  </div>
-
-  <!-- input for authentication -->
-  <div class="card" style="margin-bottom: 20px;">
-    <div style="display:flex; gap:8px; align-items:center;">
-      <input type="text" id="login-user" placeholder="Username" />
-      <input type="password" id="login-pass" placeholder="Password" />
-      <button type="button" style="width:140px;" onclick="login()">Log in</button>
-      <button type="button" class="btn-secondary" style="width:180px;" onclick="register()">Create Account</button>
-    </div>
-    <div id="login-status" class="status-msg"></div>
-  </div>
-  
-  <div class="grid">
-    <!-- Panel 1: Publish Artwork -->
-    <div class="card">
-      <h2>Publish Artwork</h2>
-      <form id="publish-form">
-        <input type="text" id="pub-artist" placeholder="Artist name (e.g. tatsuki)" required />
-        <input type="text" id="pub-title" placeholder="Artwork title" required />
-        <input type="text" id="pub-tags" placeholder="Tags (e.g. franchise:csm,user:sketch)" required />
-        <input type="file" id="pub-image" accept="image/*" required />
-        <button type="submit">Upload & Publish</button>
-      </form>
-      <div id="pub-status" class="status-msg"></div>
-    </div>
-
-    <!-- Panel 2: Subscribe / Unfollow + Notification Inbox -->
-    <div class="card">
-      <h2>Subscriptions & Inbox</h2>
-      <input type="text" id="sub-user" placeholder="Your Subscriber ID (e.g. alice)" value="alice" />
-      <select id="sub-type">
-        <option value="artist">Follow Artist</option>
-        <option value="work">Follow Work (Artwork ID)</option>
-      </select>
-      <input type="text" id="sub-target" placeholder="Artist name or Artwork ID" />
-      <div style="display:flex; gap:8px;">
-        <button type="button" onclick="sendSubscription('follow')">Follow</button>
-        <button type="button" class="btn-secondary" onclick="sendSubscription('unfollow')">Unfollow</button>
-      </div>
-      <div id="sub-status" class="status-msg"></div>
-
-      <h2 style="margin-top:16px;">Notification Inbox</h2>
-      <button type="button" class="btn-secondary" onclick="loadNotifications()">Refresh Inbox</button>
-      <div id="notif-list"></div>
-    </div>
-  </div>
-
-  <!-- Panel 3: Art Feed & Tag Search -->
+  <!-- Cluster Nodes & Failover Status Bar -->
   <div class="card">
-    <h2>Art Feed & Tag Search</h2>
+    <div style="display:flex; justify-content:space-between; align-items:center; flex-wrap:wrap; gap:8px;">
+      <strong>Cluster Nodes:</strong>
+      <div id="cluster-pills" style="display:flex; flex-wrap:wrap; gap:4px;"></div>
+    </div>
+    <div id="failover-banner" class="failover-banner"></div>
+  </div>
+
+  <!-- Account / Auth Bar -->
+  <div class="card" id="auth-card">
+    <div id="logged-out-view">
+      <h2 style="margin-bottom: 8px;">Sign In or Register</h2>
+      <p style="font-size: 0.85rem; color: #475569; margin: 0 0 10px 0;">
+        Anyone can browse artworks. Sign in to publish art, follow artists, and view your notifications.
+      </p>
+      <div style="display: flex; flex-wrap: wrap; gap: 8px; align-items: center;">
+        <input type="text" id="auth-username" placeholder="Username" style="flex: 1; min-width: 140px;" />
+        <input type="password" id="auth-password" placeholder="Password" style="flex: 1; min-width: 140px;" />
+        <button type="button" onclick="handleLogin()" style="width: auto; padding: 8px 16px;">Sign In</button>
+        <button type="button" onclick="handleRegister()" class="btn-secondary" style="width: auto; padding: 8px 16px;">Register</button>
+      </div>
+      <div id="auth-status" class="status-msg"></div>
+    </div>
+
+    <div id="logged-in-view" style="display: none; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 10px;">
+      <div>Signed in as <strong id="current-username"></strong></div>
+      <button type="button" onclick="handleLogout()" style="width: auto; padding: 8px 16px; background: #dc2626;">Sign Out</button>
+    </div>
+  </div>
+
+  <!-- Protected Panels: Hidden until signed in -->
+  <div id="auth-only-sections" style="display: none;">
+    <div class="grid">
+      <!-- Panel 1: Publish Artwork -->
+      <div class="card">
+        <h2>Publish Artwork</h2>
+        <form id="publish-form">
+          <input type="text" id="pub-title" placeholder="Artwork title" required />
+          <input type="text" id="pub-tags" placeholder="Tags (e.g. franchise:csm, author:fujimoto, sketch)" autocomplete="off" required />
+          <div id="tag-suggestions" style="display:flex; flex-wrap:wrap; gap:6px; margin:4px 0 8px 0;"></div>
+          <input type="file" id="pub-image" accept="image/*" required />
+          <button type="submit">Upload &amp; Publish</button>
+        </form>
+        <div id="pub-status" class="status-msg"></div>
+      </div>
+
+      <!-- Panel 2: Subscribe / Unfollow + Notification Inbox -->
+      <div class="card">
+        <h2>Subscriptions &amp; Inbox</h2>
+        <select id="sub-type">
+          <option value="artist">Follow Artist</option>
+          <option value="work">Follow Work (Artwork ID)</option>
+        </select>
+        <input type="text" id="sub-target" placeholder="Artist username or Artwork ID" />
+        <div style="display:flex; gap:8px;">
+          <button type="button" onclick="sendSubscription('follow')">Follow</button>
+          <button type="button" class="btn-secondary" onclick="sendSubscription('unfollow')">Unfollow</button>
+        </div>
+        <div id="sub-status" class="status-msg"></div>
+
+        <h2 style="margin-top:16px;">Notification Inbox</h2>
+        <button type="button" class="btn-secondary" onclick="loadNotifications()">Refresh Inbox</button>
+        <div id="notif-list"></div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Panel 3: Public Art Feed & Search (Always visible) -->
+  <div class="card">
+    <h2>Art Feed &amp; Search</h2>
     <div style="display:flex; gap:8px;">
       <input type="text" id="search-tag" placeholder="Search by title, artist, or tag..." />
       <button type="button" style="width:140px;" onclick="loadArtworks()">Search</button>
@@ -99,26 +115,35 @@
   </div>
 
   <script>
-  // Track all known nodes (starts with the node that served this page)
+    // ==========================================
+    // 1. Cluster State, Auth State & Failover Fetch
+    // ==========================================
     let knownNodes = [window.location.origin];
     let activeNode = window.location.origin;
-    let authToken = null // login will update this
 
-    // Fetch wrapper: tries activeNode first, automatically fails over to another node if it's down
+    let authToken = localStorage.getItem("authToken") || null;
+    let authUser = localStorage.getItem("authUser") || null;
+
+    // Fetch wrapper: attaches JWT if logged in and fails over across known nodes
     async function apiFetch(path, options = {}) {
       const tryOrder = [activeNode, ...knownNodes.filter(n => n !== activeNode)];
-
+      const headers = new Headers(options.headers || {});
+      if (authToken) {
+        headers.set("Authorization", `Bearer ${authToken}`);
+      }
 
       for (const baseUrl of tryOrder) {
         try {
           const res = await fetch(`${baseUrl}${path}`, {
             ...options,
-            headers: authToken ? { ...(options.headers || {}), Authorization: `Bearer ${authToken}` } : options.headers,
-            signal: AbortSignal.timeout(2500)
+            headers,
+            signal: AbortSignal.timeout(3500),
           });
           if (baseUrl !== activeNode) {
-            document.getElementById("failover-banner").textContent =
-              `Failover triggered: switched from ${activeNode} -> ${baseUrl}`;
+            const banner = document.getElementById("failover-banner");
+            if (banner) {
+              banner.textContent = `Failover triggered: switched from ${activeNode} -> ${baseUrl}`;
+            }
             activeNode = baseUrl;
             refreshClusterStatus();
           }
@@ -127,13 +152,136 @@
           console.warn(`Node unreachable: ${baseUrl}`, err);
         }
       }
-      document.getElementById("failover-banner").textContent = "All known nodes are unreachable!";
+
+      const banner = document.getElementById("failover-banner");
+      if (banner) banner.textContent = "All known nodes are unreachable!";
       throw new Error("All nodes offline");
     }
 
-    // Ping /health on every known node and render clickable green/red pills
+    // ==========================================
+    // 2. Authentication (Register / Login / Logout)
+    // ==========================================
+    function updateAuthUI() {
+      const loggedIn = Boolean(authToken && authUser);
+      const loggedOutEl = document.getElementById("logged-out-view");
+      const loggedInEl = document.getElementById("logged-in-view");
+      const protectedEl = document.getElementById("auth-only-sections");
+
+      if (loggedOutEl) loggedOutEl.style.display = loggedIn ? "none" : "block";
+      if (loggedInEl) loggedInEl.style.display = loggedIn ? "flex" : "none";
+      if (protectedEl) protectedEl.style.display = loggedIn ? "block" : "none";
+
+      if (loggedIn) {
+        const userSpan = document.getElementById("current-username");
+        if (userSpan) userSpan.textContent = authUser;
+        loadNotifications();
+      } else {
+        const list = document.getElementById("notif-list");
+        if (list) list.innerHTML = "";
+      }
+    }
+
+    async function handleRegister() {
+      const username = document.getElementById("auth-username").value.trim();
+      const password = document.getElementById("auth-password").value;
+      const statusEl = document.getElementById("auth-status");
+
+      if (!username || !password) {
+        statusEl.textContent = "Enter both a username and password.";
+        return;
+      }
+
+      try {
+        const res = await apiFetch("/register", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ username, password }),
+        });
+        const data = await res.json();
+
+        if (!res.ok) {
+          statusEl.textContent = data.detail || "Registration failed.";
+          return;
+        }
+
+        statusEl.textContent = "Account created! Signing you in...";
+        await handleLogin();
+      } catch (_) {
+        statusEl.textContent = "Unable to reach cluster to register.";
+      }
+    }
+
+    async function handleLogin() {
+      const username = document.getElementById("auth-username").value.trim();
+      const password = document.getElementById("auth-password").value;
+      const statusEl = document.getElementById("auth-status");
+
+      if (!username || !password) {
+        statusEl.textContent = "Enter both a username and password.";
+        return;
+      }
+
+      try {
+        // /token uses OAuth2PasswordRequestForm (application/x-www-form-urlencoded)
+        const body = new URLSearchParams({ username, password });
+        const res = await apiFetch("/token", {
+          method: "POST",
+          headers: { "Content-Type": "application/x-www-form-urlencoded" },
+          body,
+        });
+        const data = await res.json();
+
+        if (!res.ok) {
+          statusEl.textContent = data.detail || "Invalid username or password.";
+          return;
+        }
+
+        authToken = data.access_token;
+        authUser = username;
+        localStorage.setItem("authToken", authToken);
+        localStorage.setItem("authUser", authUser);
+        document.getElementById("auth-password").value = "";
+        statusEl.textContent = "";
+        updateAuthUI();
+      } catch (_) {
+        statusEl.textContent = "Unable to reach cluster to sign in.";
+      }
+    }
+
+    function handleLogout(message = "") {
+      authToken = null;
+      authUser = null;
+      localStorage.removeItem("authToken");
+      localStorage.removeItem("authUser");
+      const statusEl = document.getElementById("auth-status");
+      if (statusEl) statusEl.textContent = message;
+      updateAuthUI();
+    }
+
+    // ==========================================
+    // 3. Cluster Discovery & Status Pills
+    // ==========================================
+    async function loadHealth() {
+      const res = await apiFetch("/health");
+      const data = await res.json();
+      document.getElementById("node-id").textContent = data.node_id;
+
+      // Local Docker Compose: map to localhost ports; Proxmox/Tailscale: use SEED_PEERS
+      if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
+        knownNodes = ["http://localhost:8001", "http://localhost:8002", "http://localhost:8003"];
+      } else {
+        (data.peers || []).forEach(p => {
+          const clean = p.startsWith("http") ? p.replace(/\/$/, "") : `http://${p}`;
+          if (!knownNodes.includes(clean)) knownNodes.push(clean);
+        });
+      }
+      refreshClusterStatus();
+    }
+
     async function refreshClusterStatus() {
-      // Check all nodes in parallel so order never scrambles or duplicates
+      const pillsDiv = document.getElementById("cluster-pills");
+      if (!pillsDiv) return;
+
       const results = await Promise.all(knownNodes.map(async (url) => {
         let online = false;
         let label = url.replace(/^https?:\/\//, "");
@@ -148,10 +296,7 @@
         return { url, online, label };
       }));
 
-      // Render cleanly in one synchronous pass
-      const pillsDiv = document.getElementById("cluster-pills");
       pillsDiv.innerHTML = "";
-
       results.forEach(({ url, online, label }) => {
         if (online && url === activeNode) {
           document.getElementById("node-id").textContent = `${label} (${url.replace(/^https?:\/\//, "")})`;
@@ -165,64 +310,19 @@
         `;
         btn.onclick = () => {
           activeNode = url;
-          document.getElementById("failover-banner").textContent = `Switched active node to ${label}`;
+          const banner = document.getElementById("failover-banner");
+          if (banner) banner.textContent = `Switched active node to ${label}`;
           refreshClusterStatus();
           loadArtworks();
-          loadNotifications();
+          if (authToken && authUser) loadNotifications();
         };
         pillsDiv.appendChild(btn);
       });
     }
 
-    // connecting to fast api for our login information
-    async function login() {
-      const username = document.getElementById("login-user").value.trim();
-      const body = new URLSearchParams({ username, password: document.getElementById("login-pass").value });
-      const res = await apiFetch("/token", { method: "POST", body });
-      if (!res.ok) {
-        document.getElementById("login-status").textContent = "Wrong username or password";
-        return;
-      }
-      // authentication stuff to pass through api
-      authToken = (await res.json()).access_token; 
-      document.getElementById("login-status").textContent = `Logged in as ${username}`;
-      document.getElementById("sub-user").value = username;
-      loadNotifications();
-    }
-
-    async function register() {
-      const username = document.getElementById("login-user").value.trim();
-      const password = document.getElementById("login-pass").value;
-      const res = await apiFetch("/register", {
-        method: "POST",
-        headers: { "Content-Type": "application/json"},
-        body: JSON.stringify({ username, password })
-      });
-      if (!res.ok) {
-        document.getElementById("login-status").textContent = `Error: ${(await res.json()).detail}`;
-        return;
-      }
-      login();
-    }
-    // 1. Load node identity from /health
-    async function loadHealth() {
-      const res = await apiFetch("/health");
-      const data = await res.json();
-      document.getElementById("node-id").textContent = data.node_id;
-
-      // Local Docker Compose: map to localhost ports; Proxmox: use real SEED_PEERS
-      if (window.location.hostname === "localhost" || window.location.hostname === "127.0.0.1") {
-        knownNodes = ["http://localhost:8001", "http://localhost:8002", "http://localhost:8003"];
-      } else {
-        (data.peers || []).forEach(p => {
-          const clean = p.startsWith("http") ? p.replace(/\/$/, "") : `http://${p}`;
-          if (!knownNodes.includes(clean)) knownNodes.push(clean);
-        });
-      }
-      refreshClusterStatus();
-    }
-
-    // 2. Load artworks (optionally filtered by tag) from /artworks
+    // ==========================================
+    // 4. Public Art Feed & Search
+    // ==========================================
     async function loadArtworks() {
       const q = document.getElementById("search-tag").value.trim();
       const url = q ? `/artworks?q=${encodeURIComponent(q)}` : "/artworks";
@@ -231,16 +331,16 @@
 
       const feed = document.getElementById("art-feed");
       feed.innerHTML = "";
-      if (data.artworks.length === 0) {
+      if (!data.artworks || data.artworks.length === 0) {
         feed.innerHTML = "<p>No artworks found.</p>";
         return;
       }
 
       data.artworks.forEach(art => {
         const mediaHtml = art.image_url
-          ? `<img src="${art.image_url}" alt="${art.title}" />`
+          ? `<img src="${activeNode}${art.image_url}" alt="${art.title}" />`
           : `<div class="placeholder">Metadata synced via gossip<br/>(image hosted on origin VM)</div>`;
-        const tagsHtml = art.tags.map(t => `<span class="tag">${t}</span>`).join("");
+        const tagsHtml = (art.tags || []).map(t => `<span class="tag">${t}</span>`).join("");
 
         feed.innerHTML += `
           <div class="art-item">
@@ -259,54 +359,139 @@
       loadArtworks();
     }
 
-    // 3. Submit new artwork to /publish
+    // ==========================================
+    // 5. Topological Tag Autocomplete
+    // ==========================================
+    const pubTagsInput = document.getElementById("pub-tags");
+    const tagSuggestionsBox = document.getElementById("tag-suggestions");
+    let suggestTimer = null;
+
+    async function fetchTagSuggestions() {
+      if (!pubTagsInput || !tagSuggestionsBox) return;
+
+      const raw = pubTagsInput.value;
+      const parts = raw.split(",");
+      const currentPrefix = parts[parts.length - 1].trim();
+      const alreadySelected = parts.slice(0, -1).map(s => s.trim()).filter(Boolean);
+
+      const params = new URLSearchParams({
+        prefix: currentPrefix,
+        selected: alreadySelected.join(","),
+        limit: "6",
+      });
+
+      try {
+        const res = await apiFetch(`/tags/suggest?${params.toString()}`);
+        const data = await res.json();
+        renderTagSuggestions(data.suggestions || [], alreadySelected);
+      } catch (_) {
+        tagSuggestionsBox.innerHTML = "";
+      }
+    }
+
+    function renderTagSuggestions(suggestions, alreadySelected) {
+      tagSuggestionsBox.innerHTML = "";
+      suggestions.forEach(tag => {
+        const chip = document.createElement("button");
+        chip.type = "button";
+        chip.textContent = `+ ${tag}`;
+        chip.style.cssText =
+          "width:auto; padding:3px 8px; font-size:0.78rem; background:#e2e8f0; color:#1e293b; border:none; border-radius:4px; cursor:pointer;";
+        chip.onclick = () => {
+          const updated = [...alreadySelected, tag];
+          pubTagsInput.value = updated.join(", ") + ", ";
+          pubTagsInput.focus();
+          fetchTagSuggestions();
+        };
+        tagSuggestionsBox.appendChild(chip);
+      });
+    }
+
+    if (pubTagsInput) {
+      pubTagsInput.addEventListener("input", () => {
+        clearTimeout(suggestTimer);
+        suggestTimer = setTimeout(fetchTagSuggestions, 150);
+      });
+      pubTagsInput.addEventListener("focus", fetchTagSuggestions);
+    }
+
+    // ==========================================
+    // 6. Protected Actions: Publish, Subscribe & Inbox
+    // ==========================================
     document.getElementById("publish-form").addEventListener("submit", async (e) => {
       e.preventDefault();
+      if (!authToken) {
+        handleLogout("Please sign in to publish artwork.");
+        return;
+      }
+
       const formData = new FormData();
-      formData.append("artist", document.getElementById("pub-artist").value);
+      formData.append("artist", authUser);
       formData.append("title", document.getElementById("pub-title").value);
       formData.append("tags", document.getElementById("pub-tags").value);
       formData.append("image", document.getElementById("pub-image").files[0]);
 
       const res = await apiFetch("/publish", { method: "POST", body: formData });
-      const data = await res.json();
-            if (!res.ok) {
-        document.getElementById("pub-status").textContent = "Log in first";
+      if (res.status === 401) {
+        handleLogout("Session expired. Please sign in again.");
         return;
       }
-      e.target.reset();
-      loadArtworks();
-      loadNotifications();
+
+      const data = await res.json();
+      document.getElementById("pub-status").textContent = res.ok
+        ? `Published! ID: ${data.artwork_id} (Notified: ${data.notified_count})`
+        : `Error: ${data.detail || "Publish failed"}`;
+
+      if (res.ok) {
+        e.target.reset();
+        if (tagSuggestionsBox) tagSuggestionsBox.innerHTML = "";
+        loadArtworks();
+        loadNotifications();
+      }
     });
 
-    // 4. Follow or unfollow via /subscribe
     async function sendSubscription(action) {
+      if (!authToken || !authUser) {
+        handleLogout("Please sign in to follow artists or works.");
+        return;
+      }
+
       const payload = {
-        subscriber_id: document.getElementById("sub-user").value.trim(),
+        subscriber_id: authUser,
         target_type: document.getElementById("sub-type").value,
         target_value: document.getElementById("sub-target").value.trim(),
-        action: action
+        action: action,
       };
       const res = await apiFetch("/subscribe", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify(payload)
+        body: JSON.stringify(payload),
       });
+      if (res.status === 401) {
+        handleLogout("Session expired. Please sign in again.");
+        return;
+      }
+
       const data = await res.json();
-      document.getElementById("sub-status").textContent =
-        res.ok ? `${data.status}: ${payload.target_type} = ${payload.target_value}` : `Error: ${data.detail}`;
+      document.getElementById("sub-status").textContent = res.ok
+        ? `${data.status}: ${payload.target_type} = ${payload.target_value}`
+        : `Error: ${data.detail}`;
     }
 
-    // 5. Fetch subscriber notifications from /notifications/{id}
     async function loadNotifications() {
-      const subId = document.getElementById("sub-user").value.trim();
-      if (!subId || !authToken) return;
-      const res = await apiFetch(`/notifications/${encodeURIComponent(subId)}`);
-      const data = await res.json();
+      if (!authToken || !authUser) return;
 
+      const res = await apiFetch(`/notifications/${encodeURIComponent(authUser)}`);
+      if (res.status === 401) {
+        handleLogout("Session expired. Please sign in again.");
+        return;
+      }
+
+      const data = await res.json();
       const list = document.getElementById("notif-list");
       list.innerHTML = "";
-      if (data.notifications.length === 0) {
+
+      if (!data.notifications || data.notifications.length === 0) {
         list.innerHTML = "<p style='font-size:0.85rem; color:#666;'>No notifications yet.</p>";
         return;
       }
@@ -320,10 +505,12 @@
       });
     }
 
-    // Initialize page on load
+    // ==========================================
+    // 7. Initialize Page on Load
+    // ==========================================
     loadHealth();
     loadArtworks();
-    loadNotifications();
+    updateAuthUI();
   </script>
 </body>
 </html>

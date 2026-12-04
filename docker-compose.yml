@@ -6,6 +6,7 @@ services:
       - NODE_ID=node-1
       - NODE_ADDR=node1:8000
       - SEED_PEERS=http://node2:8000,http://node3:8000
+      - JWT_SECRET=${JWT_SECRET}
     volumes: ["node1_data:/data"]
 
   node2:
@@ -15,6 +16,7 @@ services:
       - NODE_ID=node-2
       - NODE_ADDR=node2:8000
       - SEED_PEERS=http://node1:8000,http://node3:8000
+      - JWT_SECRET=${JWT_SECRET}
     volumes: ["node2_data:/data"]
 
   node3:
@@ -24,6 +26,7 @@ services:
       - NODE_ID=node-3
       - NODE_ADDR=node3:8000
       - SEED_PEERS=http://node1:8000,http://node2:8000
+      - JWT_SECRET=${JWT_SECRET}
     volumes: ["node3_data:/data"]
 
 volumes:
