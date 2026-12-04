@@ -425,7 +425,6 @@ async def gossip(payload: dict):
 
 # Mobile Agent POSTs
 # Entry point for mobile agent
-# TODO: Build non-abstract agent class to actually execute tasks (right now will just run the placeholder abstract func)
 @app.post("/agent")
 async def receive_agent(payload: dict):
     """
