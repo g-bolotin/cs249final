@@ -11,7 +11,7 @@ import base64
 infect_spread = int(os.getenv("INFECT_SPREAD", "2")) # how many random nodes get pinged 
 t = int(os.getenv("HEARTBEAT_INTERVAL", "2")) # time between heartbeats
 max_missed = int(os.getenv("MAX_MISSED", "3")) # how many heartbeats can be missed before a node is considered dead
-ttl = int(os.getenv("TTL", "3600")) # how long artwork stays around in seconds
+ttl = int(os.getenv("TTL", "86400")) # how long artwork stays around in seconds
 
 def add_port(ip):
     ip = ip.strip().removeprefix("http://").rstrip("/")
