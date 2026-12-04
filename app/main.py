@@ -70,7 +70,7 @@ app.include_router(auth_router) # our router standin from fastapi
 # directly send messages to the user
 app.add_middleware(
     CORSMiddleware,
-    allow_origin_regex=r"^https?://(localhost|127\.0\.0\.1|.*\.tail1d2ce2\.ts\.net|art-node-\d+)(:\d+)?$",
+    allow_origin_regex=r"^https?://(localhost|127.0.0.1|100.\d+.\d+.\d+|.*.tail1d2ce2.ts.net|art-node-\d+)(:\d+)?$",
     allow_credentials=True,
     allow_methods=["*"],
     allow_headers=["*"],
