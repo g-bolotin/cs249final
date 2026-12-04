@@ -41,6 +41,17 @@
     <div id="failover-banner" style="font-size: 0.85rem; color: #b45309; font-weight: 600;"></div>
   </div>
 
+  <!-- input for authentication -->
+  <div class="card" style="margin-bottom: 20px;">
+    <div style="display:flex; gap:8px; align-items:center;">
+      <input type="text" id="login-user" placeholder="Username" />
+      <input type="password" id="login-pass" placeholder="Password" />
+      <button type="button" style="width:140px;" onclick="login()">Log in</button>
+      <button type="button" class="btn-secondary" style="width:180px;" onclick="register()">Create Account</button>
+    </div>
+    <div id="login-status" class="status-msg"></div>
+  </div>
+  
   <div class="grid">
     <!-- Panel 1: Publish Artwork -->
     <div class="card">
@@ -91,15 +102,18 @@
   // Track all known nodes (starts with the node that served this page)
     let knownNodes = [window.location.origin];
     let activeNode = window.location.origin;
+    let authToken = null // login will update this
 
     // Fetch wrapper: tries activeNode first, automatically fails over to another node if it's down
     async function apiFetch(path, options = {}) {
       const tryOrder = [activeNode, ...knownNodes.filter(n => n !== activeNode)];
 
+
       for (const baseUrl of tryOrder) {
         try {
           const res = await fetch(`${baseUrl}${path}`, {
             ...options,
+            headers: authToken ? { ...(options.headers || {}), Authorization: `Bearer ${authToken}` } : options.headers,
             signal: AbortSignal.timeout(2500)
           });
           if (baseUrl !== activeNode) {
@@ -160,6 +174,36 @@
       });
     }
 
+    // connecting to fast api for our login information
+    async function login() {
+      const username = document.getElementById("login-user").value.trim();
+      const body = new URLSearchParams({ username, password: document.getElementById("login-pass").value });
+      const res = await apiFetch("/token", { method: "POST", body });
+      if (!res.ok) {
+        document.getElementById("login-status").textContent = "Wrong username or password";
+        return;
+      }
+      // authentication stuff to pass through api
+      authToken = (await res.json()).access_token; 
+      document.getElementById("login-status").textContent = `Logged in as ${username}`;
+      document.getElementById("sub-user").value = username;
+      loadNotifications();
+    }
+
+    async function register() {
+      const username = document.getElementById("login-user").value.trim();
+      const password = document.getElementById("login-pass").value;
+      const res = await apiFetch("/register", {
+        method: "POST",
+        headers: { "Content-Type": "application/json"},
+        body: JSON.stringify({ username, password })
+      });
+      if (!res.ok) {
+        document.getElementById("login-status").textContent = `Error: ${(await res.json()).detail}`;
+        return;
+      }
+      login();
+    }
     // 1. Load node identity from /health
     async function loadHealth() {
       const res = await apiFetch("/health");
@@ -226,8 +270,10 @@
 
       const res = await apiFetch("/publish", { method: "POST", body: formData });
       const data = await res.json();
-      document.getElementById("pub-status").textContent =
-        `Published! ID: ${data.artwork_id} (Notified: ${data.notified_count})`;
+            if (!res.ok) {
+        document.getElementById("pub-status").textContent = "Log in first";
+        return;
+      }
       e.target.reset();
       loadArtworks();
       loadNotifications();
@@ -254,7 +300,7 @@
     // 5. Fetch subscriber notifications from /notifications/{id}
     async function loadNotifications() {
       const subId = document.getElementById("sub-user").value.trim();
-      if (!subId) return;
+      if (!subId || !authToken) return;
       const res = await apiFetch(`/notifications/${encodeURIComponent(subId)}`);
       const data = await res.json();
 

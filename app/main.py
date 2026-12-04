@@ -13,6 +13,12 @@ from app.db import init_db, get_connection
 from pydantic import BaseModel
 from fastapi.middleware.cors import CORSMiddleware
 from app.agents import MobileAgent, QueryAgent, NotificationDispatchAgent, run_and_migrate_agent, save_checkpoint_local
+from typing import Annotated
+from fastapi import Depends, FastAPI
+from fastapi.security import OAuth2PasswordBearer
+from pydantic import BaseModel
+from app.auth import router as auth_router, get_current_active_user, User
+
 import base64
 
 # Node/Peer IDs
@@ -24,6 +30,7 @@ IMAGE_DIR = os.getenv("IMAGE_DIR", "/data/images")
 
 os.makedirs(IMAGE_DIR, exist_ok=True)
 init_db()
+
 
 # For serving UI
 STATIC_DIR = os.path.join(os.path.dirname(__file__), "static")
@@ -54,6 +61,8 @@ def log_event(direction: str, endpoint: str, payload: dict):
 # TODO: Change title to whatever we decide to name the project
 app = FastAPI(title=f"Pub/Sub Art Node ({NODE_ID})")
 app.mount("/images", StaticFiles(directory=IMAGE_DIR), name="images")
+# Authentication through fastapi and grabbed from auth.py
+app.include_router(auth_router) # our router standin from fastapi
 
 # Allow UI fetching across multiple VMs
 # By default, browsers apply the Same-Origin Policy, which blocks JavaScript loaded from one address
@@ -133,7 +142,7 @@ async def health():
 
 # Get subscriber's notif inbox
 @app.get("/notifications/{subscriber_id}")
-async def get_notifs(subscriber_id: str):
+async def get_notifs(subscriber_id: str, current_user: Annotated[User, Depends(get_current_active_user)]):
     with get_connection() as conn:
         rows = conn.execute(
             """
@@ -274,6 +283,7 @@ async def launch_query_agent(
 # Publish artwork
 @app.post("/publish")
 async def publish(
+    current_user: Annotated[User, Depends(get_current_active_user)], #our login grabber
     artist: str = Form(...),
     title: str = Form(...),
     tags: str = Form(...),  # comma-separated e.g. "franchise:journey,author:thatgamecompany,user:fantasylover"
@@ -309,8 +319,10 @@ class SubscriptionRequest(BaseModel):
     target_type: str  # Must be "artist" or "work"
     target_value: str
     action: str = "follow"  # follow or unfollow
+
+#handles subscriptions based on who is the current user for a given node
 @app.post("/subscribe")
-async def subscribe(req: SubscriptionRequest):
+async def subscribe(req: SubscriptionRequest, current_user: Annotated[User, Depends(get_current_active_user)]):
 
     # Request integrity check
     if req.target_type not in ("artist", "work"):
@@ -549,4 +561,8 @@ async def recover_stale_agents(stale_seconds: float = 5.0):
         })
 
     return {"node_id": NODE_ID, "recovered_agents": recovered}
+
+
+
+
 
