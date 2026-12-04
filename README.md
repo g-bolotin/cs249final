@@ -1,12 +1,11 @@
 # Distributed Pub/Sub Art Platform
 
-A decentralized, fail-resilient pub/sub artwork archive built with **FastAPI**, **SQLite (WAL mode)**, **Docker**, and **Tailscale**. Nodes replicate artwork metadata, tags, and images across the cluster using a gossip protocol, support cluster-wide search and fault-tolerant notification delivery via mobile agents, and provide topological tag autocomplete as users publish new works.
+A decentralized, fail-resilient pub/sub artwork archive built with **FastAPI**, **SQLite**, **Docker**, and **Tailscale**. Nodes replicate artwork metadata, tags, and images across the node cluster using a gossip protocol, support cluster-wide search and fault tolerant notification sending with mobile agents.
 
 ## Key Features
 * **Gossip Protocol:** Heartbeat-based failure detection (`/heartbeat`, `/members`) and pull-based anti-entropy replication (`/gossip`) for artwork metadata, tags, and Base64-encoded images.
 * **Mobile Agents:** Whitelisted JSON-serialized agents (`QueryAgent` for cluster-wide search aggregation and `NotificationDispatchAgent` with peer-replicated checkpointing and crash recovery).
 * **Authentication:** Self-hosted JWT authentication (`/register`, `/token`) using a shared `JWT_SECRET` across nodes. Visitors can browse artworks publicly; signed-in users can publish, follow artists/works, and view their notification inbox.
-* **Topological Tag Suggestions:** Kahn's algorithm builds a co-occurrence DAG over existing tags (`franchise` → `author` → `character` → `style` → `user`) to suggest relevant tags as users type.
 * **Client-Side Failover UI:** Automatically switches to healthy peer nodes if the active node goes offline.
 
 ---
