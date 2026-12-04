@@ -2,6 +2,10 @@
 
 A decentralized, fail-resilient pub/sub artwork archive built with **FastAPI**, **SQLite**, **Docker**, and **Tailscale**. Nodes replicate artwork metadata, tags, and images across the node cluster using a gossip protocol, support cluster-wide search and fault tolerant notification sending with mobile agents.
 
+# Division of Work
+Deanna was responsible for implementing gossip protocol, user authentication, and hooking those up to the main FastAPI endpoints.
+Galit was responsible for FastAPI and database setup, mobile agent implementation, and documentation/testing.
+
 ## Key Features
 * **Gossip Protocol:** Heartbeat-based failure detection (`/heartbeat`, `/members`) and pull-based anti-entropy replication (`/gossip`) for artwork metadata, tags, and Base64-encoded images.
 * **Mobile Agents:** Whitelisted JSON-serialized agents (`QueryAgent` for cluster-wide search aggregation and `NotificationDispatchAgent` with peer-replicated checkpointing and crash recovery).
