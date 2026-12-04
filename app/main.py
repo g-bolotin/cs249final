@@ -58,7 +58,6 @@ def log_event(direction: str, endpoint: str, payload: dict):
 
 
 # FastAPI Initialization and Local Image Directory Mounting
-# TODO: Change title to whatever we decide to name the project
 app = FastAPI(title=f"Pub/Sub Art Node ({NODE_ID})")
 app.mount("/images", StaticFiles(directory=IMAGE_DIR), name="images")
 # Authentication through fastapi and grabbed from auth.py
