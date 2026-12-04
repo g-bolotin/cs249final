@@ -24,7 +24,26 @@ def client():
         for url in NODES[:2]:
             res = c.get(f"{url}/health")
             assert res.status_code == 200, f"Node unreachable: {url}"
+        # log in once; the token works on every node
+        tokens = {}
+        for url in NODES:
+            try:
+                c.post(f"{url}/register", json={"username": "cluster-test", "password": "cluster-test-pw"})
+                tok = c.post(f"{url}/token", data={"username": "cluster-test", "password": "cluster-test-pw"})
+                if tok.status_code == 200:
+                    tokens[httpx.URL(url).netloc] = tok.json()["access_token"]
+            except httpx.RequestError:
+                pass  # that node is down; requests to it go without a token
+
+        def add_token(request):
+            token = tokens.get(request.url.netloc)
+            if token:
+                request.headers["Authorization"] = f"Bearer {token}"
+
+        c.event_hooks = {"request": [add_token]}
         yield c
+        
+    
 
 
 def test_agent_whitelist_rejects_unregistered_class(client):

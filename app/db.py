@@ -89,3 +89,13 @@ def init_db():
                 updated_at REAL NOT NULL
             )
         """)
+        
+        # database for user account information
+        conn.execute("""
+            CREATE TABLE IF NOT EXISTS users (
+                username TEXT PRIMARY KEY,
+                hashed_password TEXT NOT NULL,
+                disabled INTEGER NOT NULL DEFAULT 0,
+                created_at REAL NOT NULL
+            )         
+        """)
