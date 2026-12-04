@@ -16,6 +16,9 @@ os.environ["IMAGE_DIR"] = os.path.join(temp_dir, "images")
 os.environ["NODE_ID"] = "test-node-1"
 
 from app.main import app
+from app.auth import get_current_active_user, User
+
+app.dependency_overrides[get_current_active_user] = lambda: User(username="test-user") #account for testing purposes
 
 client = TestClient(app)
 
